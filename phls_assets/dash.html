@@ -575,12 +575,31 @@
                                 <div class="internal-header text-unbound">dnscrypt-proxy (Upstream)</div>
                                 <div class="stat-row"><span class="stat-label">Total Queries</span><div class="stat-data-container"><span class="stat-value" id="dc_total">--</span><span class="badge-sub" id="dc_qps"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Avg Response</span><div class="stat-data-container"><span class="stat-value" id="dc_avg">--</span><span class="badge-sub"></span></div></div>
-                                <div class="stat-row"><span class="stat-label">Cache Hits</span><div class="stat-data-container"><span class="stat-value" id="dc_hits">--</span><span class="badge-sub" id="dc_hit_pct"></span></div></div>
-                                <div class="stat-row"><span class="stat-label">Cache Misses</span><div class="stat-data-container"><span class="stat-value" id="dc_miss">--</span><span class="badge-sub" id="dc_miss_pct"></span></div></div>
+                                <div class="stat-row"><span class="stat-label">Cache Hits <span class="text-muted small">/ Misses</span></span><div class="stat-data-container"><span class="stat-value" id="dc_hm">--</span><span class="badge-sub" id="dc_hit_pct"></span></div></div>
+                                <div class="stat-row"><span class="stat-label">Uptime</span><div class="stat-data-container"><span class="stat-value" id="dc_up">--</span><span class="badge-sub"></span></div></div>
                                 <hr class="my-2">
                                 <div class="stat-row" id="dc_blk_row" style="display:none"><span class="stat-label">Blocked</span><div class="stat-data-container"><span class="stat-value" id="dc_blk">--</span><span class="badge-sub">(own lists)</span></div></div>
-                                <div class="stat-row"><span class="stat-label">Resolvers</span><div class="stat-data-container"><span class="stat-value" id="dc_res_sum">--</span><span class="badge-sub" id="dc_res_sub"></span></div></div>
-                                <div class="stat-row"><span class="stat-label">Uptime</span><div class="stat-data-container"><span class="stat-value" id="dc_up">--</span><span class="badge-sub"></span></div></div>
+                                <div class="stat-row" title="Healthy = in use and answering. Passive = idle, warming or stale. Bad = degraded or failing (under 97% success)."><span class="stat-label">Resolvers <span class="text-muted small">(Healthy / Passive / Bad)</span></span><div class="stat-data-container"><span class="stat-value" id="dc_res_sum">--</span><span class="badge-sub"></span></div></div>
+                                <div class="stat-row"><span class="stat-label">Fastest Healthy Resolver</span><div class="stat-data-container"><span class="stat-value" id="dc_fast">--</span><span class="badge-sub" id="dc_fast_name" style="white-space: normal; max-width: 9em; text-align: right;"></span></div></div>
+
+                                <div class="row text-center mt-3 pt-2 border-top border-secondary stat-grid-row" title="Average response time of the resolvers in each status, since dnscrypt-proxy started (a resolver that was never used has none)">
+                                    <div class="col-3 border-end border-secondary py-1 stat-grid-col" id="dcb_healthy_box">
+                                        <div class="small mb-0 stat-grid-label">HEALTHY</div>
+                                        <div class="h5 mb-0" style="color: var(--acc-green); font-weight: 700; font-size: 1.1rem;" id="dcb_healthy">--</div>
+                                    </div>
+                                    <div class="col-3 border-end border-secondary py-1 stat-grid-col" id="dcb_idle_box">
+                                        <div class="small mb-0 stat-grid-label">IDLE</div>
+                                        <div class="h5 mb-0" style="color: var(--acc-vibrant); font-weight: 700; font-size: 1.1rem;" id="dcb_idle">--</div>
+                                    </div>
+                                    <div class="col-3 border-end border-secondary py-1 stat-grid-col" id="dcb_warming_box">
+                                        <div class="small mb-0 stat-grid-label">WARMING</div>
+                                        <div class="h5 mb-0" style="color: var(--acc-yellow); font-weight: 700; font-size: 1.1rem;" id="dcb_warming">--</div>
+                                    </div>
+                                    <div class="col-3 py-1 stat-grid-col" id="dcb_stale_box">
+                                        <div class="small mb-0 stat-grid-label">STALE</div>
+                                        <div class="h5 mb-0" style="color: var(--acc-red); font-weight: 700; font-size: 1.1rem;" id="dcb_stale">--</div>
+                                    </div>
+                                </div>
                             </div>
 
                             <div class="col-lg-6" id="u-col">
@@ -807,7 +826,7 @@
                             <button class="btn-icon" id="dce-type-btn" title="Toggle Bar/Line" onclick="toggleChartType('dce')">📈</button>
                             <button class="btn-icon" id="dce-scroll-btn" title="Toggle Scroll" onclick="toggleScroll('dce')">↔</button>
                         </div>
-                        <div class="header-title">DNSCRYPT CACHE HITS</div>
+                        <div class="header-title">DNSCRYPT CACHE HIT RATE</div>
                         <div class="header-controls">
                             <div id="dce-legend" class="external-legend-container"></div>
                             <button class="btn-icon btn-reset" onclick="resetAll()" title="Reset Order">⟲</button>
@@ -1092,7 +1111,7 @@
 // =========================================================
 // 1. CONSTANTS & CONFIGURATION
 // =========================================================
-const currentDashVersion = "v3.1.0";
+const currentDashVersion = "v3.0.0";
 const CHART_LINE_THICKNESS = 2.0;
 
 // Shorthand Selectors
@@ -1670,7 +1689,8 @@ const CHART_DEFINITIONS = {
     eff: { fields: ['diff_hits', 'diff_miss'], labels: ['Hits', 'Misses'], colors: ['diff_hit', 'diff_miss'], mult: 1.1 },
     up:  { fields: ['u_avg', 'u_med'], labels: ['Average', 'Median'], colors: ['up_avg', 'up_med'], mult: 1.2 },
     dct: { fields: ['dc_avg', null], labels: ['Average response', ''], colors: ['up_avg', 'up_med'], mult: 1.2 },
-    dce: { fields: ['dc_hits', 'dc_miss'], labels: ['Hits', 'Misses'], colors: ['diff_hit', 'diff_miss'], mult: 1.1 }
+    // dnscrypt-proxy cache: each run's hit rate, on a fixed 0-100% scale
+    dce: { fields: [d => { const t = (d.dc_hits || 0) + (d.dc_miss || 0); return t > 0 ? Math.round(d.dc_hits * 1000 / t) / 10 : null; }, null], labels: ['Hit rate', ''], colors: ['diff_hit', 'diff_miss'], mult: 1, max: 100 }
 };
 
 /** Main function to render history charts */
@@ -1689,7 +1709,9 @@ function renderGenericHistory(key) {
     const upVal = (d) => d.u_by ? (d.u_by[upName] || null) : null;   // history is keyed by server / provider name
     const pick = (d, i) => {
         if (upSel !== 'all') return upVal(d) ? Number(upVal(d)[i]) : null;
-        const f = def.fields[i]; return (f && d[f] !== undefined) ? d[f] : null;   // single-series charts have no 2nd field
+        const f = def.fields[i];
+        if (typeof f === 'function') return f(d);                                 // a value worked out from the entry
+        return (f && d[f] !== undefined) ? d[f] : null;                            // single-series charts have no 2nd field
     };
     const dsA = data.map(d => pick(d, 0));
     const dsB = data.map(d => pick(d, 1));
@@ -1749,20 +1771,22 @@ function renderGenericHistory(key) {
                     if (context.parsed.y !== null) {
                         if (key === 'unb') label += context.parsed.y; 
                         else if (key === 'dct') label += Number(context.parsed.y).toFixed(2) + ' ms';
+                        else if (key === 'dce') label += Number(context.parsed.y).toFixed(1) + '%';
                         else label += formatK(context.parsed.y);
                     }
-                    if (key === 'eff' || key === 'dce') {
-                        const d = data[context.dataIndex]; 
-                        const total = key === 'eff' ? (d.diff_hits || 0) + (d.diff_miss || 0) : (d.dc_hits || 0) + (d.dc_miss || 0);
+                    const d = data[context.dataIndex - (labels.length - data.length)];   // charts with few points are padded at the start
+                    if (key === 'eff' && d) {
+                        const total = (d.diff_hits || 0) + (d.diff_miss || 0);
                         if(total > 0) label += ` (${((context.parsed.y / total) * 100).toFixed(1)}%)`;
                     }
+                    if (key === 'dce' && d) label += ` (${d.dc_hits || 0} hits / ${d.dc_miss || 0} misses)`;
                     return label;
                 }}
             }
         },
         scales: {
             x: { ticks: { color: styles.getPropertyValue('--chart-text').trim(), maxTicksLimit: cfg.scroll ? Math.floor(parseInt(container.style.width)/60) : 12 }, grid: { display: false } },
-            y: { type: cfg.log ? 'logarithmic' : 'linear', grid: { color: styles.getPropertyValue('--chart-grid').trim() }, ticks: { color: styles.getPropertyValue('--chart-text').trim(), callback: (v) => formatK(v) }, suggestedMax: cfg.log ? undefined : suggestedMax, beginAtZero: !cfg.log }
+            y: { type: cfg.log ? 'logarithmic' : 'linear', grid: { color: styles.getPropertyValue('--chart-grid').trim() }, ticks: { color: styles.getPropertyValue('--chart-text').trim(), callback: (v) => formatK(v) }, suggestedMax: (cfg.log || def.max) ? undefined : suggestedMax, max: (def.max && !cfg.log) ? def.max : undefined, beginAtZero: !cfg.log }
         }
     };
 
@@ -2347,13 +2371,17 @@ function renderDnscrypt(data) {
         setTxt('dcg_qps', Number(dc.qps).toFixed(2));
         setTxt('dcg_hit', dc.cache_enabled ? Number(dc.ratio).toFixed(1) + '%' : 'cache off');
         setTxt('dcg_up', fmtUptime(dc.uptime));
-        const stCol = x => x === 'healthy' ? 'var(--acc-green)' : (x === 'idle' ? 'var(--text-muted)' : 'var(--acc-red)');
-        let h = '<table class="up-compare"><thead><tr><th>Resolver</th><th>Protocol</th><th>Average</th><th>Success</th><th>Status</th><th>Queries</th><th>Failed</th></tr></thead><tbody>';
-        (dc.resolvers || []).forEach(r => {
+        const stCol = x => x === 'healthy' ? 'var(--acc-green)' : (x === 'idle' ? 'var(--text-muted)' : ((x === 'warming' || x === 'stale') ? 'var(--acc-yellow)' : 'var(--acc-red)'));
+        const all = dc.resolvers || [], used = all.filter(r => r.avg_ms !== null), list = AppState.dcShowAll ? all : used;
+        let h = '<table class="up-compare"><thead><tr><th>Resolver</th><th>Protocol</th><th title="Average response since dnscrypt-proxy started">Average</th><th>Success</th><th>Status</th>' +
+                '<th title="dnscrypt-proxy\'s own count for choosing resolvers: it goes back to 0 when it gives a resolver a new chance, and is halved past 10,000. So a resolver can show 0 here and still have an average.">Recent queries</th><th>Failed</th></tr></thead><tbody>';
+        list.forEach(r => {
             h += `<tr><td>${escHtml(r.name)}</td><td>${escHtml(r.proto)}</td><td>${r.avg_ms === null ? '--' : Number(r.avg_ms).toFixed(2) + ' ms'}</td>` +
                  `<td>${Number(r.success).toFixed(1)}%</td><td style="color:${stCol(r.status)}">${escHtml(r.status)}</td><td>${formatK(r.queries)}</td><td>${formatK(r.failed)}</td></tr>`;
         });
-        $('dc-res-table').innerHTML = h + '</tbody></table>';
+        h += '</tbody></table>';
+        if (all.length > used.length) h += `<div class="set-note text-center mt-1"><a href="#" onclick="AppState.dcShowAll = !AppState.dcShowAll; renderDnscrypt(globalData); return false;">${AppState.dcShowAll ? 'Hide' : 'Show'} the ${all.length - used.length} resolver${all.length - used.length === 1 ? '' : 's'} never used</a></div>`;
+        $('dc-res-table').innerHTML = h;
     }
     // overview: dnscrypt-proxy takes Unbound's place when it is the one in use (or answers more queries)
     const u = data.unbound;
@@ -2379,17 +2407,23 @@ function renderDnscrypt(data) {
     setTxt('dc_total', dc.dc_queries); setTxt('dc_qps', `(${Number(dc.qps).toFixed(2)}/s)`);
     setTxt('dc_avg', Number(dc.dc_avg_ms).toFixed(2) + ' ms');
     if (dc.cache_enabled) {
-        setTxt('dc_hits', dc.dc_hits); setTxt('dc_hit_pct', `(${Number(dc.ratio).toFixed(2)}%)`);
-        setTxt('dc_miss', dc.dc_miss); setTxt('dc_miss_pct', `(${(100 - Number(dc.ratio)).toFixed(2)}%)`);
+        setTxt('dc_hm', `${dc.dc_hits} / ${dc.dc_miss}`); setTxt('dc_hit_pct', `(${Number(dc.ratio).toFixed(2)}%)`);
         setTxt('dc_cache_txt', `${dc.entries} of ${dc.capacity} entries`);
     } else {
-        setTxt('dc_hits', 'cache off'); setTxt('dc_hit_pct', ''); setTxt('dc_miss', '--'); setTxt('dc_miss_pct', '');
+        setTxt('dc_hm', 'cache off'); setTxt('dc_hit_pct', '');
         setTxt('dc_cache_txt', 'off');
     }
-    const rs = dc.resolvers || [], okN = rs.filter(r => r.status === 'healthy').length;
-    setTxt('dc_res_sum', rs.length ? `${okN} / ${rs.length}` : '--');
-    setTxt('dc_res_sub', rs.length ? '(healthy)' : '');
     setTxt('dc_up', fmtUptime(dc.uptime));
+    // resolvers by status (dnscrypt-proxy's own statuses), and each status's average since start
+    const g = dc.groups || {}, gn = k => Number((g[k] || {}).n || 0);
+    setTxt('dc_res_sum', (dc.resolvers || []).length ? `${gn('healthy')} / ${gn('idle') + gn('warming') + gn('stale')} / ${gn('degraded') + gn('failing')}` : '--');
+    setTxt('dc_fast', dc.fastest ? Number(dc.fastest.ms).toFixed(2) + ' ms' : '--');
+    setTxt('dc_fast_name', dc.fastest ? `(${dc.fastest.name})` : '');
+    ['healthy', 'idle', 'warming', 'stale'].forEach(k => {
+        const a = (g[k] || {}).avg;
+        setTxt('dcb_' + k, (a === null || a === undefined) ? '--' : Number(a).toFixed(2) + ' ms');
+        $('dcb_' + k + '_box').title = `${gn(k)} ${k} resolver${gn(k) === 1 ? '' : 's'}`;
+    });
     const blk = Number(dc.blocked || 0);
     $('dc_blk_row').style.display = blk > 0 ? '' : 'none'; setTxt('dc_blk', blk);
     badg.innerText = 'dnscrypt-proxy: Active'; badg.className = 'badge bg-success me-2';
