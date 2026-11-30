@@ -1075,6 +1075,8 @@ collect_unbound_async() {
             printf "U_MEM_MSG=\"%s\"; U_MEM_RR=\"%s\"; U_LIM_MSG=\"%s\"; U_LIM_RR=\"%s\"\n", v("mem.cache.message"), v("mem.cache.rrset"), lm, lr
             printf "UCC_MSG=\"%s\"; UCC_RR=\"%s\"\n", v("msg.cache.count"), v("rrset.cache.count")
             for (i = 1; i <= 9; i++) { b[i] += 0; printf "H_B%d=\"%.0f\"; ", i, b[i] } ; printf "\n"
+            # exact average of its lookups (ms), how many, and its uptime: lets history work out each run on its own
+            printf "U_REC_AVG=\"%.4f\"; U_REC_N=\"%.0f\"; U_UP=\"%.0f\"\n", v("total.recursion.time.avg") * 1000, v("total.num.recursivereplies"), v("time.up")
 
             # Estimated stats based ONLY on valid >2ms buckets (logarithmic interpolation)
             bounds[1]=2; widths[1]=6; bounds[2]=8; widths[2]=8; bounds[3]=16; widths[3]=16
@@ -1199,7 +1201,12 @@ collect_dnscrypt_async() {
                 st = clean(v[b "status"]); gn[st]++
                 if (avg != "null") {
                     gs[st] += avg + 0; ga[st]++
-                    if (st == "healthy" && (fn == "" || avg + 0 < fm)) { fn = clean(v[b "name"]); fm = avg + 0 }
+                    if (st == "healthy") {
+                        if (fn == "" || avg + 0 < fm) { fn = clean(v[b "name"]); fm = avg + 0 }
+                        if (sn == "" || avg + 0 > sm) { sn = clean(v[b "name"]); sm = avg + 0 }
+                        # weighted by recent queries: close to what Pi-hole actually gets from the pool
+                        q = num(v[b "total_queries"]); wq += q; wsum += q * (avg + 0); hs += avg + 0; hn++
+                    }
                 }
             }
             printf "[%s]", js > res
@@ -1207,13 +1214,16 @@ collect_dnscrypt_async() {
             for (k = 1; k <= 6; k++) gj = gj (k > 1 ? "," : "") sprintf("\"%s\":{\"n\":%d,\"avg\":%s}", G[k], gn[G[k]] + 0, (ga[G[k]] ? sprintf("%.2f", gs[G[k]] / ga[G[k]]) : "null"))
             printf "DC_GRP=\047{%s}\047\n", gj
             printf "DC_FAST_NAME=\"%s\"; DC_FAST_MS=\"%s\"\n", fn, (fn == "" ? "" : sprintf("%.2f", fm))
+            printf "DC_SLOW_NAME=\"%s\"; DC_SLOW_MS=\"%s\"\n", sn, (sn == "" ? "" : sprintf("%.2f", sm))
+            # no recent queries at all (just restarted): fall back to the plain mean of the healthy ones
+            printf "DC_WAVG=\"%s\"\n", (wq > 0 ? sprintf("%.2f", wsum / wq) : (hn ? sprintf("%.2f", hs / hn) : ""))
         }' > "$out"
     rm -f "$body"
     [ -s "$out" ] || printf 'DC_STATE="error"\n' > "$out"
 }
 load_dnscrypt_results() {
     [ -n "$PID_DC" ] && wait "$PID_DC" 2>/dev/null
-    DC_STATE="not_installed"; DC_TOTAL=0; DC_QPS=0; DC_UPTIME=0; DC_AVG=0; DC_HITS=0; DC_MISS=0; DC_RATIO=0; DC_CACHE=false; DC_ENTRIES=0; DC_CAP=0; DC_RES="[]"; DC_VER=""; DC_BLOCKED=0; DC_AVGRAW=0; DC_GRP="{}"; DC_FAST_NAME=""; DC_FAST_MS=""
+    DC_STATE="not_installed"; DC_TOTAL=0; DC_QPS=0; DC_UPTIME=0; DC_AVG=0; DC_HITS=0; DC_MISS=0; DC_RATIO=0; DC_CACHE=false; DC_ENTRIES=0; DC_CAP=0; DC_RES="[]"; DC_VER=""; DC_BLOCKED=0; DC_AVGRAW=0; DC_GRP="{}"; DC_FAST_NAME=""; DC_FAST_MS=""; DC_SLOW_NAME=""; DC_SLOW_MS=""; DC_WAVG=""
     if [ -f "$WORK_DIR/dnscrypt.vars" ]; then
         # only numbers and fixed words, written by collect_dnscrypt_async
         source "$WORK_DIR/dnscrypt.vars"; rm -f "$WORK_DIR/dnscrypt.vars"
@@ -2180,6 +2190,8 @@ dnscrypt_lines() {
         [ "${DC_BLOCKED:-0}" -gt 0 ] && echo "Blocked      : $DC_BLOCKED (its own blocklists)"
         echo "Resolvers    : $rh healthy / $rp passive / $rb bad"
         [ -n "$fast" ] && echo "Fastest      : $fast"
+        [ -n "$DC_WAVG" ] && echo "Weighted avg : $DC_WAVG ms (healthy)"
+        [ -n "$DC_SLOW_NAME" ] && [ "$DC_SLOW_NAME" != "$DC_FAST_NAME" ] && echo "Slowest      : $DC_SLOW_MS ms ($DC_SLOW_NAME)"
         echo "------------------ Resolvers ----------------"
     else
         echo "Queries        : $DC_TOTAL  ($DC_QPS per second, up $up)"
@@ -2189,6 +2201,8 @@ dnscrypt_lines() {
         [ "${DC_BLOCKED:-0}" -gt 0 ] && echo "Blocked        : $DC_BLOCKED (dnscrypt-proxy's own blocklists)"
         echo "Resolvers      : $rh healthy / $rp passive (idle, warming, stale) / $rb bad (degraded, failing)"
         [ -n "$fast" ] && echo "Fastest        : $fast, healthy"
+        [ -n "$DC_WAVG" ] && echo "Weighted avg   : $DC_WAVG ms (healthy resolvers, weighted by recent queries)"
+        [ -n "$DC_SLOW_NAME" ] && [ "$DC_SLOW_NAME" != "$DC_FAST_NAME" ] && echo "Slowest        : $DC_SLOW_MS ms ($DC_SLOW_NAME), healthy"
     fi
     printf '%s\n' "$DC_RES" | awk -v short="$([ "$1" = short ] && echo 1)" 'BEGIN { RS = "},?" }
         /"name"/ {
@@ -2250,13 +2264,14 @@ print_json_report() {
         U_JSON="$U_JSON, \"stats\": {\"avg\": $U_AVG_F, \"med\": $U_MED_F, \"std\": ${U_STD:-0.00}, \"p95\": \"${U_P95:-0.00}\"}"
         # ------------------------
 
+        U_JSON="$U_JSON, \"rec_avg_ms\": ${U_REC_AVG:-0}, \"rec_n\": ${U_REC_N:-0}, \"rec_up\": ${U_UP:-0}"
         if [ "$((H_B1 + H_B2 + H_B3 + H_B4 + H_B5 + H_B6 + H_B7 + H_B8 + H_B9))" -gt 0 ]; then H_JSON=", \"histogram\": {\"b1\": $H_B1, \"b2\": $H_B2, \"b3\": $H_B3, \"b4\": $H_B4, \"b5\": $H_B5, \"b6\": $H_B6, \"b7\": $H_B7, \"b8\": $H_B8, \"b9\": $H_B9 }"; U_JSON="$U_JSON$H_JSON"; fi
         U_JSON="$U_JSON}"; JSTR="$JSTR$U_JSON"
     else JSTR="${JSTR}null"; fi
     
     JSTR="$JSTR, \"dnscrypt_state\": \"${DC_STATE:-not_installed}\", \"dnscrypt_version\": \"${DC_VER}\", \"dnscrypt\": "
     if [ "$HAS_DC" = true ]; then
-        JSTR="$JSTR{\"dc_queries\": $DC_TOTAL, \"qps\": $DC_QPS, \"uptime\": $DC_UPTIME, \"dc_avg_ms\": $DC_AVG, \"dc_hits\": $DC_HITS, \"dc_miss\": $DC_MISS, \"ratio\": $DC_RATIO, \"cache_enabled\": $DC_CACHE, \"entries\": $DC_ENTRIES, \"capacity\": $DC_CAP, \"blocked\": ${DC_BLOCKED:-0}, \"dc_avg_raw\": ${DC_AVGRAW:-0}, \"groups\": ${DC_GRP}, \"fastest\": $([ -n "$DC_FAST_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_FAST_NAME" "$DC_FAST_MS" || echo null), \"resolvers\": ${DC_RES:-[]}}"
+        JSTR="$JSTR{\"dc_queries\": $DC_TOTAL, \"qps\": $DC_QPS, \"uptime\": $DC_UPTIME, \"dc_avg_ms\": $DC_AVG, \"dc_hits\": $DC_HITS, \"dc_miss\": $DC_MISS, \"ratio\": $DC_RATIO, \"cache_enabled\": $DC_CACHE, \"entries\": $DC_ENTRIES, \"capacity\": $DC_CAP, \"blocked\": ${DC_BLOCKED:-0}, \"dc_avg_raw\": ${DC_AVGRAW:-0}, \"groups\": ${DC_GRP}, \"fastest\": $([ -n "$DC_FAST_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_FAST_NAME" "$DC_FAST_MS" || echo null), \"slowest\": $([ -n "$DC_SLOW_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_SLOW_NAME" "$DC_SLOW_MS" || echo null), \"weighted_avg\": ${DC_WAVG:-null}, \"resolvers\": ${DC_RES:-[]}}"
     else JSTR="${JSTR}null"; fi
     JSTR="$JSTR}"; echo "$JSTR"
 }
@@ -2376,6 +2391,31 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
             fi
         fi
         NEW_ENTRY="${NEW_ENTRY%\}},\"dc_avg\":$DC_RUN_AVG,\"dc_hits\":$DC_DH,\"dc_miss\":$DC_DM}"
+    fi
+    # Unbound: how much each latency bucket grew since the last run, and the exact average of this run's
+    # lookups. Lets the dashboard show 12h / 24h / 7d / 30d distributions and a per-run history.
+    if [ "$HAS_UNBOUND" = "true" ] && [ -n "$U_REC_N" ]; then
+        U_CUR=("$H_B1" "$H_B2" "$H_B3" "$H_B4" "$H_B5" "$H_B6" "$H_B7" "$H_B8" "$H_B9"); U_DB=(); U_NEW=false
+        P_RN=""; P_RA=""; P_UP=""
+        [[ "$PREV_SNAP" =~ \"rec_n\":[[:space:]]*([0-9]+) ]] && P_RN="${BASH_REMATCH[1]}"
+        [[ "$PREV_SNAP" =~ \"rec_avg_ms\":[[:space:]]*([0-9.]+) ]] && P_RA="${BASH_REMATCH[1]}"
+        [[ "$PREV_SNAP" =~ \"rec_up\":[[:space:]]*([0-9]+) ]] && P_UP="${BASH_REMATCH[1]}"
+        # no earlier numbers, or Unbound restarted (uptime / counters went back): everything so far is new
+        if [ -z "$P_RN" ] || [ -z "$P_RA" ] || [ "${U_UP:-0}" -lt "${P_UP:-0}" ] || [ "$U_REC_N" -lt "$P_RN" ]; then U_NEW=true; fi
+        for i in 1 2 3 4 5 6 7 8 9; do
+            c="${U_CUR[$((i-1))]:-0}"; pb=0
+            [ "$U_NEW" = false ] && [[ "$PREV_SNAP" =~ \"b$i\":[[:space:]]*([0-9]+) ]] && pb="${BASH_REMATCH[1]}"
+            [ "$c" -lt "$pb" ] && U_NEW=true
+            U_DB+=("$((c - pb))")
+        done
+        if [ "$U_NEW" = true ]; then U_DB=("${U_CUR[@]/#/}"); U_RUN_N=$U_REC_N; U_RUN_AVG=$U_REC_AVG
+        else
+            U_RUN_N=$((U_REC_N - P_RN))
+            U_RUN_AVG=$(awk -v a="$U_REC_AVG" -v n="$U_REC_N" -v pa="$P_RA" -v pn="$P_RN" 'BEGIN { if (n > pn) printf "%.2f", (a * n - pa * pn) / (n - pn); else print "null" }')
+        fi
+        [ "$U_RUN_N" -gt 0 ] || U_RUN_AVG=null
+        U_UB=$(IFS=,; echo "${U_DB[*]}")
+        NEW_ENTRY="${NEW_ENTRY%\}},\"ub\":[${U_UB}],\"ua\":${U_RUN_AVG},\"un\":${U_RUN_N}}"
     fi
     [ -n "$UPHIST_JSON" ] && NEW_ENTRY="${NEW_ENTRY%\}},\"u_by\":$UPHIST_JSON}"
     mkdir -p "$(dirname "$HIST_PATH")"

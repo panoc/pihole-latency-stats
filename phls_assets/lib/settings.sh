@@ -66,7 +66,11 @@ PHLS_SCHEMA=(
 "UPSTREAM_BY_PROVIDER|bool|||Charts|Group upstream servers by provider|On: servers of the same public DNS provider (e.g. Cloudflare 1.1.1.1 and 1.0.0.1) count as one upstream. Off: every server separately."
 "MAX_HISTORY_ENTRIES|int|100|200000|Charts|History points kept|8640 = 30 days at one run every 5 minutes."
 "ENABLE_CACHE|bool|||Performance|Daily cache|Counts finished days once. Results are identical; runs are much faster."
+"DASH_LAYOUT|layout|||Layout|Dashboard layout|Order of the dashboard cards, and which are shown: card names separated by commas, a - in front hides one. Empty = default order, all shown."
 )
+
+# The dashboard cards the layout can order / hide (sys = the overview, always at the top)
+PHLS_CARDS="sys dist lat up-dist up unb-dist uup eff unb mem dc dct dce up-tab"
 
 # Which profile type each setting applies to: d = dashboard, r = report, dr = both (default)
 declare -A PHLS_SCOPE=(
@@ -74,7 +78,7 @@ declare -A PHLS_SCOPE=(
     [REPORT_RANGE]=r [REPORT_FROM]=r [REPORT_TO]=r [REPORT_COUNT]=r [REPORT_NX]=r [REPORT_UNBOUND]=r
     [ENABLE_MATH_30D]=d [ENABLE_MATH_7D]=d [ENABLE_MATH_24H]=d [ENABLE_MATH_12H]=d
     [ENABLE_UPSTREAM_DIST]=d [ENABLE_UPSTREAM_MATH_ALL_TIME]=d [UPSTREAM_DIST_MIN_CUTOFF]=d [UPSTREAM_BY_PROVIDER]=d
-    [MAX_HISTORY_ENTRIES]=d [ENABLE_CACHE]=d
+    [MAX_HISTORY_ENTRIES]=d [ENABLE_CACHE]=d [DASH_LAYOUT]=d
 )
 phls_scope() { printf '%s' "${PHLS_SCOPE[$1]:-dr}"; }
 
@@ -84,6 +88,7 @@ PHLS_DEFAULTS_UCC="false"
 declare -A PHLS_DEFAULT=(
     [RUN_EVERY]="$PHLS_DEFAULTS_RUN_EVERY" [UCC]="$PHLS_DEFAULTS_UCC" [PROFILE_TYPE]="dashboard" [FILTER_DOMAIN]=""
     [REPORT_RANGE]="all" [REPORT_FROM]="" [REPORT_TO]="" [REPORT_COUNT]="all" [REPORT_NX]="false" [REPORT_UNBOUND]="include"
+    [DASH_LAYOUT]=""
 )
 # phls_value FILE KEY -> the value in FILE, or the default of a PHLS-only key that is missing
 phls_value() {
@@ -116,6 +121,12 @@ phls_valid() {
             [ -z "$val" ] && return 0
             [[ "$val" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?$ ]] && date -d "$val" +%s >/dev/null 2>&1 \
                 || { echo "must be a date like 2026-11-10 or 2026-11-10 08:30"; return 1; } ;;
+        layout)
+            [ -z "$val" ] && return 0
+            local c ok=true
+            [ ${#val} -le 400 ] && [[ "$val" =~ ^-?[a-z-]+(,-?[a-z-]+)*$ ]] || ok=false
+            [ "$ok" = true ] && for c in ${val//,/ }; do [[ " $PHLS_CARDS " == *" ${c#-} "* ]] || ok=false; done
+            [ "$ok" = true ] || { echo "card names separated by commas (a - in front hides one), from: ${PHLS_CARDS// /, }"; return 1; } ;;
         *) echo "bad schema"; return 1 ;;
     esac
     return 0
