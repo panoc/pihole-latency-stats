@@ -539,6 +539,8 @@
         .stat-pick { display: inline-flex; gap: 4px; margin-right: 6px; }
         .stat-pick .up-srv-sel { margin-left: 0; width: 92px; max-width: 92px; }
         .stat-pick .up-srv-sel.unb-view-sel { width: 150px; max-width: 150px; }
+        .stat-pick .up-srv-sel.basis-sel { width: 108px; max-width: 108px; }
+        .stat-pick.basis-box { margin-right: 6px; }
         /* fixed sizes, so nothing in the header moves when a value or server is picked */
         .stat-pick + .external-legend-container { width: 190px; min-width: 190px; justify-content: flex-start; flex-wrap: nowrap; gap: 12px; padding: 0 0 0 10px; }
         .up-srv-sel { height: 22px; padding: 0 4px; font-size: 0.75rem; background: var(--btn-bg); color: var(--text-main); border: 1px solid var(--border-color); margin-left: 6px; max-width: 260px; }
@@ -899,7 +901,7 @@
                             <button class="btn-icon" id="dct-type-btn" title="Toggle Bar/Line" onclick="toggleChartType('dct')">📈</button>
                             <button class="btn-icon" id="dct-scroll-btn" title="Toggle Scroll" onclick="toggleScroll('dct')">↔</button>
                         </div><div class="header-controls">
-                            <div id="dct-legend" class="external-legend-container"></div>
+                            <span class="stat-pick"><select class="up-srv-sel basis-sel" id="dct-basis" title="Each point: the average since dnscrypt-proxy started, over the last hour, or of that run only" onchange="setBasis('dct', this.value)"><option value="start">Since start</option><option value="hour">Last hour</option><option value="run">Per run</option></select></span><div id="dct-legend" class="external-legend-container"></div>
                         </div></div>
                     </div>
                     <div class="custom-range-inputs" id="dct-custom-inputs">
@@ -995,7 +997,7 @@
                             <button class="btn-icon" id="uup-type-btn" title="Toggle Bar/Line" onclick="toggleChartType('uup')">📈</button>
                             <button class="btn-icon" id="uup-scroll-btn" title="Toggle Scroll" onclick="toggleScroll('uup')">↔</button>
                         </div><div class="header-controls">
-                            <span class="stat-pick" id="uup-pick"></span><div id="uup-legend" class="external-legend-container"></div>
+                            <span class="stat-pick basis-box"><select class="up-srv-sel basis-sel" id="uup-basis" title="Each point: the average since Unbound started, over the last hour, or of that run only" onchange="setBasis('uup', this.value)"><option value="start">Since start</option><option value="hour">Last hour</option><option value="run">Per run</option></select></span><span class="stat-pick" id="uup-pick"></span><div id="uup-legend" class="external-legend-container"></div>
                         </div></div>
                     </div>
                     <div class="custom-range-inputs" id="uup-custom-inputs">
@@ -1152,7 +1154,7 @@
 // =========================================================
 // 1. CONSTANTS & CONFIGURATION
 // =========================================================
-const currentDashVersion = "v3.2.0";
+const currentDashVersion = "v3.0.0";
 const CHART_LINE_THICKNESS = 2.0;
 
 // Shorthand Selectors
@@ -1281,7 +1283,7 @@ function saveState() {
     
     // Save Chart Configs
     for (const [key, cfg] of Object.entries(AppState.charts)) {
-        saveObj.charts[key] = { log: cfg.log, type: cfg.type, scroll: cfg.scroll, mode: cfg.mode, hiddenSets: cfg.hiddenSets, sel: cfg.sel, view: cfg.view };
+        saveObj.charts[key] = { log: cfg.log, type: cfg.type, scroll: cfg.scroll, mode: cfg.mode, hiddenSets: cfg.hiddenSets, sel: cfg.sel, view: cfg.view, basis: cfg.basis };
     }
 
     // Save UI State (Collapsed/Expanded)
@@ -1698,6 +1700,44 @@ function setUnbView(v) {
     renderGenericHistory('unb');
 }
 
+// --- dnscrypt-proxy (ms) and Unbound upstream (ms): each point is per run (that run's queries), the last hour, or since the resolver started ---
+const BASIS = { start: 'Since start', hour: 'Last hour', run: 'Per run' };
+const BASIS_DEFAULT = { dct: 'start', uup: 'hour' };
+function basisOf(key) { const b = AppState.charts[key].basis; return BASIS[b] ? b : BASIS_DEFAULT[key]; }
+// the runs of the hour up to entry d, combined exactly: averages weighted by their query counts, Unbound's buckets added up
+function hourAgg(d) {
+    if (d._h1 !== undefined) return d._h1;
+    if (d._i === undefined || fullHistoryData[d._i] !== d) return (d._h1 = null);
+    const from = safeDate(d.date).getTime() - 3600000 + 120000;   // runs newer than 58 minutes before this one
+    let ds = 0, dw = 0, dn = 0, us = 0, uw = 0, un = 0, ub = null;
+    for (let j = d._i; j >= 0; j--) {
+        const e = fullHistoryData[j];
+        if (safeDate(e.date).getTime() <= from) break;
+        // a run without a count (older versions) counts as one; a first run (since start, count null) is left out
+        if (e.dc_avg !== undefined && e.dc_avg !== null && e.dn !== null) { const w = e.dn === undefined ? 1 : Number(e.dn); ds += e.dc_avg * w; dw += w; dn += e.dn || 0; }
+        if (e.ua !== undefined && e.ua !== null && e.un > 0) { us += e.ua * e.un; uw += Number(e.un); un += Number(e.un); }
+        if (Array.isArray(e.ub)) { ub = ub || new Array(e.ub.length).fill(0); e.ub.forEach((x, k) => { ub[k] += Number(x) || 0; }); }
+    }
+    return (d._h1 = { dc: dw > 0 ? Math.round(ds * 100 / dw) / 100 : null, dn, ua: uw > 0 ? Math.round(us * 100 / uw) / 100 : null, un, ub });
+}
+function basisVal(key, d, k) {
+    const b = basisOf(key), num = (v) => (v === undefined || v === null) ? null : Number(v);
+    if (key === 'dct') return b === 'run' ? num(d.dc_avg) : (b === 'start' ? num(d.dca) : (hourAgg(d) || {}).dc ?? null);
+    if (b === 'start') return k === 'avg' ? num(d.uca) : null;            // since start: Unbound gives its average only
+    if (b === 'run') return k === 'avg' ? num(d.ua) : unbRun(d, k);
+    const a = hourAgg(d); if (!a) return null;
+    if (k === 'avg') return a.ua;
+    if (!a.ub) return null;
+    if (a._ue === undefined) a._ue = unbEstimate(a.ub);
+    return a._ue ? Math.round(a._ue[k] * 100) / 100 : null;
+}
+function syncBasis(key) { const sel = $(key + '-basis'); if (sel) sel.value = basisOf(key); }
+function setBasis(key, v) {
+    AppState.charts[key].basis = v; AppState.charts[key].hiddenSets = [];
+    syncBasis(key); applyStatPick(key); saveState();
+    renderGenericHistory(key);
+}
+
 // the two values a chart shows: picked per browser, from the ones its definition offers
 function applyStatPick(key) {
     const def = CHART_DEFINITIONS[key], cfg = AppState.charts[key];
@@ -1707,12 +1747,14 @@ function applyStatPick(key) {
     if (b !== 'None' && !(b in def.opts)) b = def.sel[1];
     if (a === b) b = 'None';
     cfg.sel = [a, b];
+    const onlyAvg = key === 'uup' && basisOf('uup') === 'start';   // the saved pick comes back with another basis
+    if (onlyAvg) { a = 'Average'; b = 'None'; }
     def.fields = [def.opts[a], b === 'None' ? null : def.opts[b]];
     def.labels = [a, b === 'None' ? '' : b];
     const box = $(key + '-pick');
     if (!box) return;
     const opt = (list, cur, skip) => list.filter(x => x !== skip).map(x => `<option${x === cur ? ' selected' : ''}>${x}</option>`).join('');
-    const names = Object.keys(def.opts);
+    const names = onlyAvg ? ['Average'] : Object.keys(def.opts);
     box.innerHTML = `<select class="up-srv-sel" title="First value" onchange="setStatPick('${key}', 0, this.value)">${opt(names, a, b)}</select>` +
                     `<select class="up-srv-sel" title="Second value" onchange="setStatPick('${key}', 1, this.value)">${opt(['None', ...names], b, a)}</select>`;
 }
@@ -2139,8 +2181,8 @@ const CHART_DEFINITIONS = {
            opts: { 'Average': 'u_avg', 'Median': 'u_med', '95th %': 'u_p95', 'Std Dev': 'u_std' }, sel: ['Average', 'Median'] },
     // Unbound's own lookups per run: exact average; median / 95th % / std dev estimated from that run's buckets
     uup: { fields: ['ua', null], labels: ['Average', ''], colors: ['up_avg', 'p95'], mult: 1.2,
-           opts: { 'Average': d => (d.ua === undefined ? null : d.ua), 'Median': d => unbRun(d, 'med'), '95th %': d => unbRun(d, 'p95'), 'Std Dev': d => unbRun(d, 'std') }, sel: ['Average', '95th %'] },
-    dct: { fields: ['dc_avg', null], labels: ['Average response', ''], colors: ['up_avg', 'up_med'], mult: 1.2 },
+           opts: { 'Average': d => basisVal('uup', d, 'avg'), 'Median': d => basisVal('uup', d, 'med'), '95th %': d => basisVal('uup', d, 'p95'), 'Std Dev': d => basisVal('uup', d, 'std') }, sel: ['Average', '95th %'] },
+    dct: { fields: [d => basisVal('dct', d, 'avg'), null], labels: ['Average response', ''], colors: ['up_avg', 'up_med'], mult: 1.2 },
     // dnscrypt-proxy cache: each run's hit rate, on a fixed 0-100% scale
     dce: { fields: [d => { const t = (d.dc_hits || 0) + (d.dc_miss || 0); return t > 0 ? Math.round(d.dc_hits * 1000 / t) / 10 : null; }, null], labels: ['Hit rate', ''], colors: ['diff_hit', 'diff_miss'], mult: 1, max: 100 }
 };
@@ -2149,6 +2191,7 @@ const CHART_DEFINITIONS = {
 function renderGenericHistory(key) {
     applyStatPick(key);
     if (key === 'unb') applyUnbView();
+    if (key === 'dct' || key === 'uup') syncBasis(key);
     if (!fullHistoryData.length) return;
     const cfg = AppState.charts[key];
     const def = CHART_DEFINITIONS[key];
@@ -2239,8 +2282,13 @@ function renderGenericHistory(key) {
                     if (key === 'eff' && d) label += ` (${d.diff_hits || 0} hits / ${d.diff_miss || 0} misses)`;
                     if (key === 'dce' && d) label += ` (${d.dc_hits || 0} hits / ${d.dc_miss || 0} misses)`;
                     // how many queries a per-run average is made of: a point from a few queries can jump
-                    if (key === 'dct' && d) label += (d.dn === undefined) ? '' : (d.dn === null ? ' (since dnscrypt-proxy started)' : ` (from ${formatK(d.dn)} ${d.dn === 1 ? 'query' : 'queries'})`);
-                    if (key === 'uup' && d && d.un !== undefined && d.un !== null && context.datasetIndex === 0) label += ` (from ${formatK(d.un)} ${d.un === 1 ? 'lookup' : 'lookups'})`;
+                    if ((key === 'dct' || key === 'uup') && d && context.datasetIndex === 0) {
+                        const b = basisOf(key), what = key === 'dct' ? 'quer' : 'lookup', many = (n) => key === 'dct' ? (n === 1 ? 'query' : 'queries') : (n === 1 ? 'lookup' : 'lookups');
+                        const n = b === 'run' ? (key === 'dct' ? d.dn : d.un) : (b === 'hour' ? (hourAgg(d) || {})[key === 'dct' ? 'dn' : 'un'] : undefined);
+                        if (b === 'start') label += key === 'dct' ? ' (since dnscrypt-proxy started)' : ' (since Unbound started)';
+                        else if (b === 'run' && key === 'dct' && d.dn === null) label += ' (since dnscrypt-proxy started: no earlier run)';
+                        else if (n) label += ` (${b === 'hour' ? 'last hour, ' : 'from '}${formatK(n)} ${many(n)})`;
+                    }
                     return label;
                 }}
             }
@@ -2791,6 +2839,7 @@ async function fetchData() {
                 let h = [];
                 try { h = JSON.parse(await hResp.text()); } catch (e) { console.warn('History file could not be read:', e); }
                 fullHistoryData = Array.isArray(h) ? h.filter(d => d && typeof d.date === 'string') : [];   // skip damaged entries
+                fullHistoryData.forEach((e, i) => { e._i = i; });
                 ['lat','unb','eff','up','uup','dct','dce'].forEach(k => renderGenericHistory(k));
                 $('row-uup').style.display = fullHistoryData.some(d => Array.isArray(d.ub)) ? 'flex' : 'none';
                 renderUnboundDistChart(data);   // its 12H / 24H / 7D / 30D ranges come from history

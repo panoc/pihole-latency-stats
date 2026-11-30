@@ -22,7 +22,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 
-VERSION="v5.2.0"
+VERSION="v5.0.0"
 UPSTREAM_DIST_MIN_CUTOFF="4"  # Minimum latency (ms) for the Upstream Graph
 UPDATE_MSG=""
 
@@ -2422,7 +2422,8 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
                 DC_RUN_N=$((DC_TOTAL - P_DQ))   # how many queries that average is made of
             fi
         fi
-        NEW_ENTRY="${NEW_ENTRY%\}},\"dc_avg\":$DC_RUN_AVG,\"dn\":$DC_RUN_N,\"dc_hits\":$DC_DH,\"dc_miss\":$DC_DM}"
+        # dca: dnscrypt-proxy's own average since it started (the figure /api/metrics reports)
+        NEW_ENTRY="${NEW_ENTRY%\}},\"dc_avg\":$DC_RUN_AVG,\"dn\":$DC_RUN_N,\"dca\":$(printf '%.2f' "${DC_AVGRAW:-0}"),\"dc_hits\":$DC_DH,\"dc_miss\":$DC_DM}"
     fi
     # Unbound: how much each latency bucket grew since the last run, and the exact average of this run's
     # lookups. Lets the dashboard show 12h / 24h / 7d / 30d distributions and a per-run history.
@@ -2447,7 +2448,7 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
         fi
         [ "$U_RUN_N" -gt 0 ] || U_RUN_AVG=null
         U_UB=$(IFS=,; echo "${U_DB[*]}")
-        NEW_ENTRY="${NEW_ENTRY%\}},\"ub\":[${U_UB}],\"ua\":${U_RUN_AVG},\"un\":${U_RUN_N}}"
+        NEW_ENTRY="${NEW_ENTRY%\}},\"ub\":[${U_UB}],\"ua\":${U_RUN_AVG},\"un\":${U_RUN_N},\"uca\":$(printf '%.2f' "${U_REC_AVG:-0}")}"   # uca: Unbound's average since it started
         # stale answers (serve-expired) and SERVFAIL since the last run; Unbound restarted = all of them are new
         U_RE=null; U_RSF=null
         if [ "$U_EXP" != null ]; then
