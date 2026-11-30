@@ -64,7 +64,12 @@ Open `http://<your-pi-ip>:8080/` in a browser. If you don't remember the address
 - **Upstream servers:** the Pi-hole upstream history (*ms*), and with more than one upstream server a comparison table above it; see [section 7](#7-upstream-statistics).
 - **Unbound - upstream/root latency distribution:** how long Unbound took for its own lookups. Use **12H · 24H · 7D · 30D · Custom · Since start** to pick the time range. *Since start* is everything since Unbound last started. The other ranges are built from the history (recorded from PHLS 5.1 on), so they work even across Unbound restarts.
 - **Unbound:** Unbound's cache hit rate, and the **Unbound cache** chart: a drop-down picks cached items, memory in MB, or memory as a % of its limit (the limit as set now). If there is nothing to show, the card says why, e.g. *Not installed* or *Not used*; see [section 8](#8-unbound-and-dnscrypt-proxy).
-- **History charts:** one point per analysis, for Pi-hole, upstream and Unbound. The *(ms)* charts have **two drop-downs** next to their legend: pick the two values to draw (Average, Median, 95th %, Std Dev, or None for just one). **Unbound upstream (ms)** shows Unbound's own lookups per run: the average is exact, the median, 95th % and std dev are estimated from Unbound's latency buckets. The **cache hit rate** charts show each run's hit rate on a 0–100% scale.
+- **History charts:** one point per analysis, for Pi-hole, upstream and Unbound. The *(ms)* charts have **two drop-downs** next to their legend: pick the two values to draw (Average, Median, 95th %, Std Dev, or None for just one). **Unbound upstream (ms)** shows Unbound's own lookups: the average is exact, the median, 95th % and std dev are estimated from Unbound's latency buckets. The **cache hit rate** charts show each run's hit rate on a 0–100% scale.
+
+  **What one point covers.** The Pi-hole charts recalculate your profile's whole time range at every run (e.g. *Last 91 Days*), so they move slowly. Unbound and dnscrypt-proxy only report totals since they started, so **dnscrypt-proxy (ms)** and **Unbound upstream (ms)** have a third drop-down:
+  - **Since start:** the resolver's own average since it last started; for dnscrypt-proxy, the same figure as its `/api/metrics`. Steady. Unbound gives only its average this way. *Default for dnscrypt-proxy.*
+  - **Last hour:** the exact average of the queries in the runs of the last hour, each run weighted by its number of queries. Shows real changes without jumping on one slow query. *Default for Unbound.*
+  - **Per run:** only the queries since the previous run. A run with a few queries and one slow one (e.g. one that waited for the resolver's timeout) jumps; the tooltip says how many queries a point is made of.
 
 ### Chart controls
 
