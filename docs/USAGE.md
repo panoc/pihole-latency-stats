@@ -60,21 +60,23 @@ Open `http://<your-pi-ip>:8080/` in a browser. If you don't remember the address
 
 - **System performance overview:** Pi-hole's totals (queries, blocked, analyzed) and its average, median and 95th percentile, next to Unbound's hits, misses, prefetch and cache memory.
 - **Pi-hole (global) latency distribution:** every answered query, grouped into your speed tiers. Use the buttons **12H · 24H · 7D · 30D · All Time · Custom** to pick the time range.
-- **Pi-hole (upstream) latency distribution:** only the queries that Pi-hole sent to an upstream server. With more than one upstream server you get a **server selector** and a **comparison table**; see [section 7](#7-upstream-statistics).
-- **Unbound:** Unbound's own response times, cache hit rate, cache memory and cached items. If there is nothing to show, the card says why, e.g. *Not installed* or *Not used*; see [section 8](#8-unbound-and-dnscrypt-proxy).
-- **History charts:** one point per analysis, for Pi-hole, upstream and Unbound.
+- **Pi-hole (upstream) latency distribution:** only the queries that Pi-hole sent to an upstream server. With more than one upstream server you get a **server selector** in its header; see [section 7](#7-upstream-statistics).
+- **Upstream servers:** the Pi-hole upstream history (*ms*), and with more than one upstream server a comparison table above it; see [section 7](#7-upstream-statistics).
+- **Unbound - upstream/root latency distribution:** how long Unbound took for its own lookups. Use **12H · 24H · 7D · 30D · Custom · Since start** to pick the time range. *Since start* is everything since Unbound last started. The other ranges are built from the history (recorded from PHLS 5.1 on), so they work even across Unbound restarts.
+- **Unbound:** Unbound's cache hit rate, cache memory and cached items. If there is nothing to show, the card says why, e.g. *Not installed* or *Not used*; see [section 8](#8-unbound-and-dnscrypt-proxy).
+- **History charts:** one point per analysis, for Pi-hole, upstream and Unbound. The *(ms)* charts have **two drop-downs** next to their legend: pick the two values to draw (Average, Median, 95th %, Std Dev, or None for just one). **Unbound upstream (ms)** shows Unbound's own lookups per run: the average is exact, the median, 95th % and std dev are estimated from Unbound's latency buckets. The **cache hit rate** charts show each run's hit rate on a 0–100% scale.
 
 ### Chart controls
 
 | Button | What it does |
 |---|---|
+| **12H … All Time · Custom** | The time range. On history charts, **All Time** is the whole history (30 days by default), and **Custom** picks a From – To range within it. The Pi-hole distribution cards have no Custom: their numbers are worked out on the Pi for fixed ranges (a [report profile](#6-reports) gives any range). |
 | **Log** | Logarithmic scale, so a few huge spikes don't flatten everything else. |
 | **↔** | Scroll through long history instead of squeezing it into the screen. |
 | **Bar / Line** | Switch the chart type. |
-| **↑ ↓** | Move the card up or down. |
 | **−** | Collapse or expand the card. |
 
-Your layout, collapsed cards, chart types and theme are remembered by your browser.
+Which cards are shown, and in which order, is set per profile in **⚙ Manage → Settings → Layout**. Collapsed cards, chart types, the picked values and the theme are remembered by your browser.
 
 ### Themes
 
@@ -108,6 +110,8 @@ Click **Settings** on a profile. The bar at the top always stays visible:
 
 - Change anything you like. Changed settings are marked with a yellow dot, **Undo changes** lights up, and **Save & apply** turns green.
 - **Save & apply** saves the changes and runs the analysis again with them. For a dashboard profile the window closes, and a notice in the bottom-right corner follows the progress. A report profile stays open, so you can run the report next.
+
+**Layout** *(dashboard profiles)*: the **Settings · Layout** buttons at the top switch to a list of the dashboard's cards. Untick a card to hide it, and use **↑ ↓** (or drag a card by its ⋮⋮ handle) to change the order (the overview always stays on top). **Reset to default** brings back the original order with every card shown. It is saved with **Save & apply** like any setting, applies on every device, and open dashboards pick it up within a minute. A card with nothing to show (for example dnscrypt-proxy when it isn't used) stays hidden even when ticked.
 
 ### PHLS tab
 
@@ -286,8 +290,12 @@ A query counts when Pi-hole forwarded it to one of its upstream DNS servers (**S
 
 ### More than one upstream server
 
-- **Server selector:** switch the chart, the average, median and 95th percentile and the upstream history between **all servers** and **one server**.
-- **Comparison table:** each server's share of queries, number of replies, average, median, 95th percentile and replies slower than 1 second. Click a row to select that server.
+- **Server selector** (*Upstream server*, in the upstream card's header): switch the chart, the average, median and 95th percentile and the upstream history between **all servers** and **one server**.
+- **Upstream servers card:** a table with each server's share of queries, number of replies, average, median, 95th percentile and replies slower than 1 second. The first row, **All upstream servers**, has the totals. Click a column name to sort by it (biggest first; again for the other way).
+  - **Click a row** to see that server's history in the chart under the table (the chart's ▬ button folds just the chart).
+  - **Same time range** (ticked by default): the card's 12H … All Time buttons and the upstream distribution's move together. Untick it to give this card its own range.
+  - **Same server as above** (ticked by default): clicking a row also picks that server in the upstream distribution, and the other way round. Untick it to look through the servers here without changing the distribution.
+  - With only one upstream server, the card is just the **Pi-hole upstream (ms)** history chart. The selector only appears when more than one server answered in the selected time range.
 - Servers you no longer use still show up for the time ranges in which they answered.
 - Servers of the same provider are shown separately, because they can perform differently. To combine them, turn on **Group upstream servers by provider**.
 
@@ -359,12 +367,17 @@ Then run `sudo systemctl restart dnscrypt-proxy`. Any address and port work, and
 
 #### What you get
 
-- **Overview:** dnscrypt-proxy's queries, average response, cache hits / misses and uptime. Then its resolvers as **Healthy / Passive / Bad** (Passive = idle, warming or stale; Bad = degraded or failing), the **fastest healthy resolver**, and 4 boxes with the average response of the **Healthy, Idle, Warming and Stale** resolvers. Its cache size is in the footer. If dnscrypt-proxy blocks queries with its own blocklists, a *Blocked* line shows how many.
+- **Overview:** dnscrypt-proxy's queries, average response, cache hits / misses and uptime. Then its resolvers as **Healthy / Passive / Bad** (Passive = idle, warming or stale; Bad = degraded or failing), the **fastest healthy resolver**, and 4 boxes:
+  - **Weighted avg:** the average response of the healthy resolvers, weighted by their recent queries, so it lands close to what Pi-hole actually gets.
+  - **Fastest** and **Slowest healthy:** the spread of the pool (the resolver's name is in the tooltip).
+  - **Degraded / Failing:** how many resolvers are under 97% success, red when there are any.
+
+  Its cache size is in the footer. If dnscrypt-proxy blocks queries with its own blocklists, a *Blocked* line shows how many.
 - **dnscrypt-proxy card:** average response time, queries per second, cache hit rate, uptime, and a table of its resolvers (protocol, average, success rate, status, recent queries, failures). Resolvers that were never used are hidden behind a *Show* link.
 - **History charts:** dnscrypt-proxy's average response in each run, and its cache hit rate in each run (0–100%, only when its cache is on).
 - **Upstream card:** the server shows as `127.0.0.1#5053 (dnscrypt-proxy)`. With its cache on, its cache answers are kept apart like Unbound's, using the *Local cache limit*.
 
-dnscrypt-proxy's numbers are its own totals **since it last started**, as with Unbound. That includes the resolver averages, and the box averages made from them (the plain mean of the resolvers' averages in each status). The history chart is different: PHLS works out the average of just the queries answered since the previous run.
+dnscrypt-proxy's numbers are its own totals **since it last started**, as with Unbound. That includes the resolver averages and the boxes made from them. The history chart is different: PHLS works out the average of just the queries answered since the previous run.
 
 The resolver statuses are dnscrypt-proxy's own: **healthy** (97%+ of its queries succeed), **degraded** (90–97%), **failing** (under 90%), **stale** (used, but not in the last 5 minutes), **warming** and **idle** (no recent queries; dnscrypt-proxy resets a resolver's recent count when it gives it a new chance). A resolver's *recent queries* can be 0 while it still has an average from earlier. Reports (e.g. `sudo /opt/phls/pihole_stats.sh`) show the same numbers: in the right-hand column when there is no Unbound, otherwise in a section of their own.
 
