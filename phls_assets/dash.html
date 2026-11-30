@@ -57,6 +57,7 @@
             --text-bright:   #ffffff;
             --text-muted:    #b0b0b0;
             --bg-card:       #1f2226;
+            --pop-bg:        #2a2e34;
             --border-color:  #343a40;
             --chart-grid:    #343a40;
             --chart-text:    #b0b0b0;
@@ -96,6 +97,7 @@
             --text-bright:  #111111;
             --text-muted:   #555555; 
             --bg-card:      rgba(248, 250, 252, 0.85); 
+            --pop-bg:       #ffffff;
             --border-color: #bdc3c7; 
             --chart-grid:   #d0d6db;
             --chart-text:   #444444; 
@@ -124,6 +126,7 @@
             --text-bright:  #ffffff; 
             --text-muted:   #dddddd;
             --bg-card:      #000000; 
+            --pop-bg:       #15181c;
             --border-color: #ffffff;
             --chart-grid:   #333333; 
             --chart-text:   #ffffff;
@@ -241,6 +244,12 @@
             transition: height 0.3s ease, width 0.3s ease;
         }
         .chart-expanded { height: var(--chart-h-exp) !important; }
+        /* drag handle under each chart: drag to resize, double-click / double-tap to reset */
+        .chart-resize { height: 12px; margin: 2px auto 0; cursor: ns-resize; touch-action: none; position: relative; user-select: none; }
+        .chart-resize::after { content: ''; position: absolute; left: 50%; top: 4px; width: 46px; height: 4px; margin-left: -23px; border-radius: 3px;
+                               background: var(--border-color); transition: background 0.15s, width 0.15s, margin 0.15s; }
+        .chart-resize:hover::after, .chart-resize.dragging::after { background: var(--acc-vibrant); width: 80px; margin-left: -40px; }
+        .chart-resizing { transition: none !important; }
 
         #dist-chart-container:not(.chart-expanded), #unb-dist-chart-container:not(.chart-expanded), #up-dist-chart-container:not(.chart-expanded) { height: var(--chart-h-dist); }
         #dist-chart-container.chart-expanded, #unb-dist-chart-container.chart-expanded, #up-dist-chart-container.chart-expanded { height: var(--chart-h-dist-exp) !important; }
@@ -302,6 +311,19 @@
         .stat-data-container { display: flex; align-items: center; justify-content: flex-end; width: 200px; }
         .stat-value { font-weight: 700; color: var(--text-main); font-variant-numeric: tabular-nums; font-size: 1rem; text-align: right; }
         .mem-value { min-width: 140px; }
+        /* instant info popup: hover (no window focus needed), tap on phones; one element on the page, placed by JS */
+        .has-pop { cursor: help; }
+        #popTip { display: none; position: fixed; z-index: 2000; left: 0; top: 0; width: max-content; max-width: min(340px, calc(100vw - 16px));
+                  background: var(--pop-bg); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 6px;
+                  padding: 8px 10px; font-size: 0.78rem; font-weight: 400; line-height: 1.45; white-space: pre-line; text-align: left;
+                  letter-spacing: normal; text-transform: none; box-shadow: 0 6px 18px rgba(0,0,0,0.35); pointer-events: none; }
+        /* overview: the box rows sit at the bottom of their column, on one line above the footer */
+        @media (min-width: 992px) { .ov-col { display: flex; flex-direction: column; } .ov-col > .ov-spacer { flex: 1 0 0; }
+            .ov-col > .stat-grid-row > div { display: flex; flex-direction: column; justify-content: flex-end; } }
+        .mem-half .stat-label { font-size: 0.9em; }
+        /* narrower screens: these two hints would wrap the row; their numbers are in the row's popup */
+        @media (max-width: 1199px) { #u_rc_hint, #u_health_hint { display: none; } }
+        .mem-half .mem-value { min-width: 0; font-size: 0.9em; white-space: nowrap; }
         .stat-hint { color: var(--text-muted); font-size: 0.8em; font-weight: 400; }
         .badge-sub { font-size: 0.8em; color: var(--text-muted); width: 85px; text-align: right; margin-left: 5px; font-weight: normal; }
 
@@ -309,7 +331,7 @@
         .stat-grid-row { margin-left: -15px; margin-right: -15px; border-color: var(--border-color) !important; border-top: 1px solid var(--border-color) !important;}
         .stat-grid-col { border-color: var(--border-color) !important; }
         .stat-grid-label { color: var(--text-muted); font-size:0.75rem; letter-spacing: 1px; font-weight: 600; }
-        .internal-header { font-size: 1.0rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 1px; display: flex; align-items: center; }
+        .internal-header { font-size: 1.0rem; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; margin-bottom: 1px; display: flex; align-items: center; justify-content: center; text-align: center; }
 
         /* ==========================================================================
            7. HEALTH BARS & TOOLTIPS
@@ -516,6 +538,7 @@
         .up-srv-sel option { background: var(--btn-bg); color: var(--text-main); }
         .stat-pick { display: inline-flex; gap: 4px; margin-right: 6px; }
         .stat-pick .up-srv-sel { margin-left: 0; width: 92px; max-width: 92px; }
+        .stat-pick .up-srv-sel.unb-view-sel { width: 150px; max-width: 150px; }
         /* fixed sizes, so nothing in the header moves when a value or server is picked */
         .stat-pick + .external-legend-container { width: 190px; min-width: 190px; justify-content: flex-start; flex-wrap: nowrap; gap: 12px; padding: 0 0 0 10px; }
         .up-srv-sel { height: 22px; padding: 0 4px; font-size: 0.75rem; background: var(--btn-bg); color: var(--text-main); border: 1px solid var(--border-color); margin-left: 6px; max-width: 260px; }
@@ -594,14 +617,15 @@
                     <hr style="margin: 0; border-top: 1px solid var(--border-color); opacity: 1;">
                     <div class="card-body card-body-inner pt-1 pb-2">
                         <div class="row">
-                            <div class="col-lg-6 vertical-divider">
+                            <div class="col-lg-6 vertical-divider ov-col">
                                 <div class="internal-header text-pihole">Pi-hole (Global)</div>
                                 <div class="stat-row"><span class="stat-label">Total Queries</span><div class="stat-data-container"><span class="stat-value" id="p_total">--</span><span class="badge-sub"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Unsuccessful</span><div class="stat-data-container"><span class="stat-value" id="p_invalid">--</span><span class="badge-sub" id="p_invalid_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Total Valid</span><div class="stat-data-container"><span class="stat-value" id="p_valid">--</span><span class="badge-sub"></span></div></div>
-                                <div class="stat-row"><span class="stat-label">Blocked / Ignored</span><div class="stat-data-container"><span class="stat-value" id="p_blocked">--</span><span class="badge-sub" id="p_blocked_pct"></span></div></div>
+                                <div class="stat-row"><span class="stat-label">Blocked / Ignored</span><div class="stat-data-container"><span class="stat-value" id="p_blocked" style="white-space:nowrap">--</span><span class="badge-sub" id="p_blocked_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Analyzed</span><div class="stat-data-container"><span class="stat-value" id="p_analyzed">--</span><span class="badge-sub" id="p_analyzed_pct"></span></div></div>
 
+                                <div class="ov-spacer"></div>
                                 <div class="row text-center mt-3 pt-2 border-top border-secondary stat-grid-row">
                                     <div class="col-3 border-end border-secondary py-1 stat-grid-col">
                                         <div class="small mb-0 stat-grid-label">AVERAGE</div>
@@ -622,7 +646,7 @@
                                 </div>
                             </div>
 
-                            <div class="col-lg-6" id="dc-col" style="display:none">
+                            <div class="col-lg-6 ov-col" id="dc-col" style="display:none">
                                 <div class="internal-header text-unbound">dnscrypt-proxy (Upstream)</div>
                                 <div class="stat-row"><span class="stat-label">Total Queries</span><div class="stat-data-container"><span class="stat-value" id="dc_total">--</span><span class="badge-sub" id="dc_qps"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Avg Response</span><div class="stat-data-container"><span class="stat-value" id="dc_avg">--</span><span class="badge-sub"></span></div></div>
@@ -633,6 +657,7 @@
                                 <div class="stat-row" title="Healthy = in use and answering. Passive = idle, warming or stale. Bad = degraded or failing (under 97% success)."><span class="stat-label">Resolvers <span class="stat-hint">(Healthy / Passive / Bad)</span></span><div class="stat-data-container"><span class="stat-value" id="dc_res_sum">--</span><span class="badge-sub"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Fastest Healthy Resolver</span><div class="stat-data-container"><span class="stat-value" id="dc_fast">--</span><span class="badge-sub" id="dc_fast_name" style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 9em; text-align: right;"></span></div></div>
 
+                                <div class="ov-spacer"></div>
                                 <div class="row text-center mt-3 pt-2 border-top border-secondary stat-grid-row">
                                     <div class="col-3 border-end border-secondary py-1 stat-grid-col" id="dcb_wavg_box" title="Average response of the healthy resolvers, weighted by their recent queries: close to what Pi-hole actually gets (since dnscrypt-proxy started)">
                                         <div class="small mb-0 stat-grid-label">WEIGHTED AVG</div>
@@ -659,13 +684,16 @@
                                 <div class="stat-row"><span class="stat-label">Hits</span><div class="stat-data-container"><span class="stat-value" id="u_hits">--</span><span class="badge-sub" id="u_hit_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Misses</span><div class="stat-data-container"><span class="stat-value" id="u_miss">--</span><span class="badge-sub" id="u_miss_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Prefetch Jobs</span><div class="stat-data-container"><span class="stat-value" id="u_pre">--</span><span class="badge-sub" id="u_pre_pct"></span></div></div>
+                                <div class="stat-row has-pop" id="u_exp_row" style="display:none"><span class="stat-label">Stale Answers</span><div class="stat-data-container"><span class="stat-value" id="u_exp">--</span><span class="badge-sub" id="u_exp_pct"></span></div></div>
+                                <div class="stat-row has-pop" id="u_sf_row" style="display:none"><span class="stat-label">SERVFAIL <span class="stat-hint" id="u_rc_hint"></span></span><div class="stat-data-container"><span class="stat-value" id="u_sf">--</span><span class="badge-sub" id="u_sf_pct"></span></div></div>
+                                <div class="stat-row has-pop" id="u_health_row" style="display:none"><span class="stat-label">Health <span class="stat-hint" id="u_health_hint"></span></span><div class="stat-data-container"><span class="stat-value" id="u_health" style="white-space:nowrap">--</span><span class="badge-sub"></span></div></div>
                                 <hr class="my-2">
-                                <div class="row">
-                                    <div class="col-12">
+                                <div class="row g-3">
+                                    <div class="col-12 col-sm-6 mem-half">
                                         <div class="d-flex justify-content-between align-items-center mb-1"><span class="stat-label">Msg Cache</span><span class="stat-value mem-value" id="mem_msg_txt">-- / --</span></div>
-                                        <div class="progress progress-micro mb-2"><div class="progress-bar" id="mem_msg_bar" style="width: 0%; background-color: var(--acc-cyan);"></div></div>
+                                        <div class="progress progress-micro"><div class="progress-bar" id="mem_msg_bar" style="width: 0%; background-color: var(--acc-cyan);"></div></div>
                                     </div>
-                                    <div class="col-12">
+                                    <div class="col-12 col-sm-6 mem-half">
                                         <div class="d-flex justify-content-between align-items-center mb-1"><span class="stat-label">RRset Cache</span><span class="stat-value mem-value" id="mem_rr_txt">-- / --</span></div>
                                         <div class="progress progress-micro"><div class="progress-bar" id="mem_rr_bar" style="width: 0%; background-color: var(--acc-lime);"></div></div>
                                     </div>
@@ -1019,7 +1047,7 @@
             <div class="col-12">
                 <div class="card chart-card-padding border-acc-pink">
                     <div class="card-header hdr-two border-0 bg-transparent p-0 mb-3 d-flex justify-content-between align-items-center">
-                        <div class="hdr-line1"><span></span><div class="header-title">UNBOUND CACHED ITEMS</div><div class="header-controls hdr-btns"><button class="btn-icon btn-min" id="unbound-expand-btn" onclick="toggleHeight('unbound-chart-container', this)">&#8597;</button><button class="btn-icon btn-min" id="unb-collapse-btn" onclick="toggleCollapse('unb-chart-content', this)">&#8722;</button></div></div>
+                        <div class="hdr-line1"><span></span><div class="header-title">UNBOUND CACHE</div><div class="header-controls hdr-btns"><button class="btn-icon btn-min" id="unbound-expand-btn" onclick="toggleHeight('unbound-chart-container', this)">&#8597;</button><button class="btn-icon btn-min" id="unb-collapse-btn" onclick="toggleCollapse('unb-chart-content', this)">&#8722;</button></div></div>
                         <div class="hdr-line2"><div class="header-controls">
                             <button class="btn-filter f-unb f-12h active" onclick="updateUnboundTime('12h')">12H</button>
                             <button class="btn-filter f-unb f-24h" onclick="updateUnboundTime('24h')">24H</button>
@@ -1031,7 +1059,7 @@
                             <button class="btn-icon" id="unb-type-btn" title="Toggle Bar/Line" onclick="toggleChartType('unb')">📈</button>
                             <button class="btn-icon" id="unb-scroll-btn" title="Toggle Scroll" onclick="toggleScroll('unb')">↔</button>
                         </div><div class="header-controls">
-                            <div id="unbound-legend" class="external-legend-container"></div>
+                            <span class="stat-pick" id="unb-pick"><select class="up-srv-sel unb-view-sel" id="unbView" title="What to show" onchange="setUnbView(this.value)"><option value="items">Items</option><option value="mb">Memory (MB)</option><option value="pct">Memory (% of limit)</option></select></span><div id="unbound-legend" class="external-legend-container"></div>
                         </div></div>
                     </div>
                     <div class="custom-range-inputs" id="unb-custom-inputs">
@@ -1041,38 +1069,6 @@
                     <div id="unb-chart-content" class="card-content-wrapper">
                         <div class="chart-scroll-window" id="unbound-scroll-window">
                             <div class="chart-container-scrollable" id="unbound-chart-container"><canvas id="unboundChart"></canvas></div>
-                        </div>
-                    </div>
-                </div>
-            </div>
-        </div>
-
-        <div class="row card-row" id="row-mem">
-            <div class="col-12">
-                <div class="card chart-card-padding border-acc-green">
-                    <div class="card-header hdr-two border-0 bg-transparent p-0 mb-3 d-flex justify-content-between align-items-center">
-                        <div class="hdr-line1"><span></span><div class="header-title">UNBOUND CACHE MEMORY</div><div class="header-controls hdr-btns"><button class="btn-icon btn-min" id="memory-expand-btn" onclick="toggleHeight('memory-chart-container', this)">&#8597;</button><button class="btn-icon btn-min" id="mem-collapse-btn" onclick="toggleCollapse('mem-chart-content', this)">&#8722;</button></div></div>
-                        <div class="hdr-line2"><div class="header-controls">
-                            <button class="btn-filter f-mem f-12h active" onclick="updateMemTime('12h')">12H</button>
-                            <button class="btn-filter f-mem f-24h" onclick="updateMemTime('24h')">24H</button>
-                            <button class="btn-filter f-mem f-7d" onclick="updateMemTime('7d')">7D</button>
-                            <button class="btn-filter f-mem f-30d" onclick="updateMemTime('30d')">30D</button>
-                            <button class="btn-filter f-mem f-all" onclick="updateMemTime('all')">All Time</button>
-                            <button class="btn-filter f-mem f-cust" onclick="updateMemTime('cust')">Custom</button>
-                            <button class="btn-icon" id="mem-log-btn" title="Toggle Log Scale" onclick="toggleLog('mem')">㏒</button>
-                            <button class="btn-icon" id="mem-type-btn" title="Toggle Bar/Line" onclick="toggleChartType('mem')">📈</button>
-                            <button class="btn-icon" id="mem-scroll-btn" title="Toggle Scroll" onclick="toggleScroll('mem')">↔</button>
-                        </div><div class="header-controls">
-                            <div id="memory-legend" class="external-legend-container"></div>
-                        </div></div>
-                    </div>
-                    <div class="custom-range-inputs" id="mem-custom-inputs">
-                        <input type="datetime-local" class="date-input" id="mem-start"><span class="text-muted">-</span><input type="datetime-local" class="date-input" id="mem-end">
-                        <button class="btn-filter" style="border-color: var(--acc-green); color: var(--acc-green)" onclick="applyMemCustom()">Go</button>
-                    </div>
-                    <div id="mem-chart-content" class="card-content-wrapper">
-                        <div class="chart-scroll-window" id="memory-scroll-window">
-                            <div class="chart-container-scrollable" id="memory-chart-container"><canvas id="memoryChart"></canvas></div>
                         </div>
                     </div>
                 </div>
@@ -1156,7 +1152,7 @@
 // =========================================================
 // 1. CONSTANTS & CONFIGURATION
 // =========================================================
-const currentDashVersion = "v3.1.0";
+const currentDashVersion = "v3.0.0";
 const CHART_LINE_THICKNESS = 2.0;
 
 // Shorthand Selectors
@@ -1183,7 +1179,6 @@ const AppState = {
         lat:     { log: false, type: 'bar', scroll: false, mode: '12h', instance: null, ctxId: 'historyChart', legendId: 'latency-legend', hiddenSets: [] },
         unb:     { log: false, type: 'bar', scroll: false, mode: '12h', instance: null, ctxId: 'unboundChart', legendId: 'unbound-legend', hiddenSets: [] },
         eff:     { log: false, type: 'bar', scroll: false, mode: '12h', instance: null, ctxId: 'efficiencyChart', legendId: 'efficiency-legend', hiddenSets: [] },
-        mem:     { log: false, type: 'bar', scroll: false, mode: '12h', instance: null, ctxId: 'memoryChart', legendId: 'memory-legend', hiddenSets: [] },
         up:      { log: false, type: 'bar', scroll: false, mode: '12h', instance: null, ctxId: 'upChart', legendId: 'up-legend', hiddenSets: [] },
         dist:    { log: false, type: 'bar', scroll: false, mode: '12h', instance: null, ctxId: 'latencyChart' },
         upDist:  { log: false, type: 'bar', scroll: false, mode: '12h', instance: null, ctxId: 'upDistChart' },
@@ -1207,7 +1202,7 @@ function getThemePalette() {
         avg: getCssVar('--acc-bluepal'), med: getCssVar('--acc-blurple'), p95: getCssVar('--acc-orangepal'),
         msg: getCssVar('--acc-cyan'), rr: getCssVar('--acc-lime'),
         mem_msg: getCssVar('--acc-green'), mem_rr: getCssVar('--acc-purple'),
-        diff_hit: getCssVar('--acc-teal'), diff_miss: getCssVar('--acc-red'),
+        diff_hit: getCssVar('--acc-teal'), diff_miss: getCssVar('--acc-red'), stale: getCssVar('--acc-yellow'),
         up_avg: getCssVar('--acc-blue'), up_med: getCssVar('--acc-green')
     };
 }
@@ -1286,12 +1281,12 @@ function saveState() {
     
     // Save Chart Configs
     for (const [key, cfg] of Object.entries(AppState.charts)) {
-        saveObj.charts[key] = { log: cfg.log, type: cfg.type, scroll: cfg.scroll, mode: cfg.mode, hiddenSets: cfg.hiddenSets, sel: cfg.sel };
+        saveObj.charts[key] = { log: cfg.log, type: cfg.type, scroll: cfg.scroll, mode: cfg.mode, hiddenSets: cfg.hiddenSets, sel: cfg.sel, view: cfg.view };
     }
 
     // Save UI State (Collapsed/Expanded)
     saveObj.ui = {};
-    ['sys','lat','unb','eff','mem','up','uup','dist','unbDist', 'upDist','upCard','dc','dct','dce'].forEach(key => {
+    ['sys','lat','unb','eff','up','uup','dist','unbDist', 'upDist','upCard','dc','dct','dce'].forEach(key => {
         let containerId, contentId;
         if(key === 'sys') {
             containerId = null; contentId = 'sys-card-content';
@@ -1470,20 +1465,80 @@ function toggleCollapse(id, btn) {
     saveState();
 }
 
+// --- Chart height by dragging the handle under a chart; remembered per browser; double-click (double-tap) resets ---
+const CHART_H_KEY = 'phls_chart_h';
+function chartHeights() { try { return JSON.parse(localStorage.getItem(CHART_H_KEY) || '{}') || {}; } catch (e) { return {}; } }
+function setChartHeight(id, h) {
+    const el = $(id), all = chartHeights();
+    if (h) { el.style.height = h + 'px'; all[id] = h; } else { el.style.height = ''; delete all[id]; }
+    try { localStorage.setItem(CHART_H_KEY, JSON.stringify(all)); } catch (e) {}
+}
+function expandBtnFor(el) { const card = el.closest('.card'); return card ? card.querySelector('.hdr-btns .btn-min') : null; }
+function initChartResize() {
+    const saved = chartHeights();
+    document.querySelectorAll('.chart-container-scrollable, .chart-container').forEach(el => {
+        if (!el.id || !el.closest('.card-row')) return;
+        const after = el.parentElement.classList.contains('chart-scroll-window') ? el.parentElement : el;
+        if (after.nextElementSibling && after.nextElementSibling.classList.contains('chart-resize')) return;
+        const hd = document.createElement('div');
+        hd.className = 'chart-resize'; hd.title = 'Drag to resize · double-click to reset';
+        after.after(hd);
+        if (saved[el.id]) { el.style.height = saved[el.id] + 'px'; el.classList.remove('chart-expanded'); const b = expandBtnFor(el); if (b) b.classList.remove('active'); }
+        let y0 = 0, h0 = 0, moved = false, lastTap = 0;
+        const minH = 120, maxH = () => Math.max(300, Math.round(window.innerHeight * 0.9));
+        hd.addEventListener('pointerdown', (e) => {
+            e.preventDefault(); hd.setPointerCapture(e.pointerId);
+            y0 = e.clientY; h0 = el.offsetHeight; moved = false;
+            hd.classList.add('dragging'); el.classList.add('chart-resizing');
+        });
+        hd.addEventListener('pointermove', (e) => {
+            if (!hd.classList.contains('dragging')) return;
+            const h = Math.max(minH, Math.min(maxH(), Math.round(h0 + e.clientY - y0)));
+            if (Math.abs(e.clientY - y0) > 2) moved = true;
+            if (moved) {
+                if (el.classList.contains('chart-expanded')) { el.classList.remove('chart-expanded'); const b = expandBtnFor(el); if (b) b.classList.remove('active'); }
+                el.style.height = h + 'px';
+            }
+        });
+        const end = () => {
+            if (!hd.classList.contains('dragging')) return;
+            hd.classList.remove('dragging'); el.classList.remove('chart-resizing');
+            if (moved) { setChartHeight(el.id, el.offsetHeight); saveState(); rerenderChartFor(el.id); return; }
+            // no drag: a second tap within 400 ms resets (double-tap on phones)
+            const now = Date.now();
+            if (now - lastTap < 400) { resetChartHeight(el); lastTap = 0; } else lastTap = now;
+        };
+        hd.addEventListener('pointerup', end); hd.addEventListener('pointercancel', end);
+        hd.addEventListener('dblclick', () => resetChartHeight(el));
+    });
+}
+function resetChartHeight(el) {
+    if (!el.style.height) return;
+    setChartHeight(el.id, null); saveState(); rerenderChartFor(el.id);
+}
+
 function toggleHeight(id, btn) {
     const el = $(id);
+    if (el.style.height) {   // a dragged height: the button brings back the normal size
+        setChartHeight(id, null); el.classList.remove('chart-expanded'); btn.classList.remove('active'); saveState();
+        setTimeout(() => rerenderChartFor(id), 350);
+        return;
+    }
     if (el.classList.contains('chart-expanded')) { el.classList.remove('chart-expanded'); btn.classList.remove('active'); }
     else { el.classList.add('chart-expanded'); btn.classList.add('active'); }
     saveState();
     
     // Slight delay to allow transition before resize
-    setTimeout(() => {
+    setTimeout(() => rerenderChartFor(id), 350);
+}
+function rerenderChartFor(id) {
+    {
         Object.keys(AppState.charts).forEach(k => {
              if (id.includes(k) || (k==='lat' && id.includes('latency')) || (k==='unb' && id.includes('unbound')) || (k==='eff' && id.includes('efficiency')) || (k==='mem' && id.includes('memory'))) {
                  renderGenericHistory(k);
              }
         });
-    }, 350);
+    }
 }
 
 function toggleLog(key) {
@@ -1551,7 +1606,7 @@ const LAYOUT_CARDS = [
     ['dist', 'Pi-hole (global) latency distribution'], ['lat', 'Pi-hole (global) (ms)'],
     ['up-dist', 'Pi-hole (upstream) latency distribution'], ['up', 'Upstream servers (table + Pi-hole upstream history)'],
     ['unb-dist', 'Unbound - upstream/root latency distribution'], ['uup', 'Unbound upstream (ms)'], ['eff', 'Unbound cache hit rate'],
-    ['unb', 'Unbound cached items'], ['mem', 'Unbound cache memory'],
+    ['unb', 'Unbound cache (items / memory)'],
     ['dc', 'dnscrypt-proxy'], ['dct', 'dnscrypt-proxy (ms)'], ['dce', 'dnscrypt cache hit rate']
 ];
 let currentLayout = null;
@@ -1623,6 +1678,26 @@ function unbRun(d, k) {
     if (d._ue === undefined) d._ue = unbEstimate(d.ub.map(Number));
     return d._ue ? Math.round(d._ue[k] * 100) / 100 : null;
 }
+// Unbound cache card: cached items, memory in MB, or memory as % of the limit (the current limit from the latest run)
+function unbLimit(which) { const m = globalData && globalData.unbound && globalData.unbound.memory; return m && m[which] ? Number(m[which].limit_mb) : 0; }
+const UNB_VIEWS = {
+    items: { fields: ['messages', 'rrsets'], labels: ['Msg', 'RRset'], colors: ['msg', 'rr'], max: undefined },
+    mb:    { fields: ['cache_mb_msg', 'cache_mb_rr'], labels: ['Msg MB', 'RRset MB'], colors: ['mem_msg', 'mem_rr'], max: undefined },
+    pct:   { fields: [d => { const l = unbLimit('msg'); return (l > 0 && d.cache_mb_msg !== undefined) ? Math.round(d.cache_mb_msg * 10000 / l) / 100 : null; },
+                      d => { const l = unbLimit('rrset'); return (l > 0 && d.cache_mb_rr !== undefined) ? Math.round(d.cache_mb_rr * 10000 / l) / 100 : null; }],
+             labels: ['Msg %', 'RRset %'], colors: ['mem_msg', 'mem_rr'], max: 100 }
+};
+function applyUnbView() {
+    const cfg = AppState.charts.unb, v = UNB_VIEWS[cfg.view] ? cfg.view : 'items', def = CHART_DEFINITIONS.unb, w = UNB_VIEWS[v];
+    cfg.view = v; def.fields = w.fields; def.labels = w.labels; def.colors = w.colors; def.max = w.max;
+    const sel = $('unbView'); if (sel && sel.value !== v) sel.value = v;
+}
+function setUnbView(v) {
+    AppState.charts.unb.view = v; AppState.charts.unb.hiddenSets = [];
+    applyUnbView(); saveState();
+    renderGenericHistory('unb');
+}
+
 // the two values a chart shows: picked per browser, from the ones its definition offers
 function applyStatPick(key) {
     const def = CHART_DEFINITIONS[key], cfg = AppState.charts[key];
@@ -1851,12 +1926,10 @@ function updateTimeFilter(key, mode) {
 const updateLatencyTime = (m) => updateTimeFilter('lat', m);
 const updateUnboundTime = (m) => updateTimeFilter('unb', m);
 const updateEffTime     = (m) => updateTimeFilter('eff', m);
-const updateMemTime     = (m) => updateTimeFilter('mem', m);
 
 const applyLatencyCustom = () => updateTimeFilter('lat', 'cust');
 const applyUnboundCustom = () => updateTimeFilter('unb', 'cust');
 const applyEffCustom     = () => updateTimeFilter('eff', 'cust');
-const applyMemCustom     = () => updateTimeFilter('mem', 'cust');
 
 function checkAutoScroll(key, data) {
     if (!data || data.length < 2) return;
@@ -1923,6 +1996,115 @@ const htmlLegendSplitPlugin = {
 };
 
 /** Generates Split-Bar datasets (Front/Back) for "Cut-off" visualization */
+// Unbound overview: stale answers, SERVFAIL, and one health line (all since Unbound started)
+function renderUnboundHealth(u) {
+    const total = Number(u.total_hits) + Number(u.total_miss), pct = (n) => total > 0 ? (n * 100 / total).toFixed(2) : '0.00';
+    const show = (id, on) => { const e = $(id); if (e) e.style.display = on ? '' : 'none'; };
+    const num = (v) => (v === null || v === undefined) ? 0 : Number(v);
+    show('u_exp_row', u.u_expired !== null && u.u_expired !== undefined);
+    if (u.u_expired !== null && u.u_expired !== undefined) { setTxt('u_exp', u.u_expired); setTxt('u_exp_pct', `(${pct(u.u_expired)}%)`); }
+    const rc = u.rcode;
+    show('u_sf_row', !!rc);
+    if (rc) {
+        const p = Number(pct(rc.servfail)), el = $('u_sf');
+        setTxt('u_sf', rc.servfail); setTxt('u_sf_pct', `(${p.toFixed(2)}%)`);
+        el.style.color = p >= 5 ? 'var(--acc-red)' : (p >= 1 ? 'var(--acc-yellow)' : '');
+        setTxt('u_rc_hint', `NXDOMAIN ${formatK(rc.nxdomain)} · REFUSED ${formatK(rc.refused)}`);
+        setPop(popTarget('u_sf'), OV_POPS.u_sf + `\n\nSERVFAIL ${rc.servfail} · NXDOMAIN ${rc.nxdomain} · REFUSED ${rc.refused} · no data ${rc.nodata}`);
+    }
+    const h = u.health, d = u.dnssec || {};
+    const known = h && [h.rl_max, h.timed_out, d.bogus].some(v => v !== null && v !== undefined);   // nothing reported = say nothing
+    show('u_health_row', known);
+    if (!known) return;
+    // dropped = request list full or overwritten, or the query waited too long; bogus = DNSSEC validation failed
+    const dropped = num(h.dropped), bogus = num(d.bogus), issues = [];
+    if (dropped) issues.push(`${formatK(dropped)} dropped`);
+    if (bogus) issues.push(`${formatK(bogus)} DNSSEC failed`);
+    const worst = Math.max(Number(pct(dropped)), Number(pct(bogus))), el = $('u_health');
+    setTxt('u_health', issues.length ? issues.join(', ') : 'OK');
+    el.style.color = !issues.length ? 'var(--acc-green)' : (worst >= 1 ? 'var(--acc-red)' : 'var(--acc-yellow)');
+    const hint = [];
+    if (h.rl_max !== null && h.rl_max !== undefined) hint.push(`peak ${h.rl_max} waiting`);
+    if (d.secure !== null && d.secure !== undefined) hint.push(`${formatK(d.secure)} DNSSEC-signed`);
+    setTxt('u_health_hint', hint.join(' · '));
+    setPop($('u_health_row'), 'Since Unbound started.\n'
+        + `Request list full: ${num(h.exceeded)} · overwritten: ${num(h.overwritten)}\n`
+        + `Timed out: ${num(h.timed_out)} · discarded (waited too long): ${num(h.discard_timeout)}\n`
+        + `DNSSEC: ${num(d.secure)} signed, ${bogus} failed (bogus)\n`
+        + `Unexpected replies: ${num(h.unwanted)} (late replies, or spoofing attempts if it keeps rising)\n`
+        + `Most queries waiting at once: ${h.rl_max ?? '--'}` + (d.secure !== null && d.secure !== undefined ? `\nDNSSEC-signed answers: ${d.secure}` : ''));
+}
+
+// --- Info popups: rows / boxes with data-pop. Mouse: shows on hover. Touch: tap to open, tap again or elsewhere to close ---
+const popTip = (() => { const d = document.createElement('div'); d.id = 'popTip'; document.addEventListener('DOMContentLoaded', () => document.body.appendChild(d)); return d; })();
+let popRow = null, popPinned = false, popPointer = 'mouse';
+function setPop(el, text) { if (!el) return; el.classList.add('has-pop'); el.removeAttribute('title'); el.dataset.pop = text || ''; if (popRow === el) showPop(el); }
+function showPop(row) {
+    if (!row.dataset.pop || !row.offsetParent) return hidePop();
+    if (!popTip.parentNode) document.body.appendChild(popTip);
+    popRow = row; popTip.textContent = row.dataset.pop; popTip.style.display = 'block'; placePop();
+}
+function hidePop() { popRow = null; popPinned = false; popTip.style.display = 'none'; }
+function placePop() {
+    if (!popRow) return;
+    const r = popRow.getBoundingClientRect(), bw = popTip.offsetWidth, bh = popTip.offsetHeight, W = document.documentElement.clientWidth;
+    // rows: right-aligned to the row; boxes: centred on the box; above it, or below when there is no room
+    let x = popRow.classList.contains('stat-row') ? r.right - bw : r.left + r.width / 2 - bw / 2;
+    x = Math.max(8, Math.min(x, W - 8 - bw));
+    let y = r.top - bh - 6; if (y < 8) y = r.bottom + 6;
+    popTip.style.left = Math.round(x) + 'px'; popTip.style.top = Math.round(y) + 'px';
+}
+document.addEventListener('pointerdown', (e) => { popPointer = e.pointerType || 'mouse'; }, true);
+document.addEventListener('pointerover', (e) => {
+    if (e.pointerType !== 'mouse' || popPinned) return;
+    const row = e.target.closest && e.target.closest('.has-pop'); if (row && row !== popRow) showPop(row);
+});
+document.addEventListener('pointerout', (e) => {
+    if (e.pointerType !== 'mouse' || popPinned || !popRow) return;
+    if (!popRow.contains(e.relatedTarget)) hidePop();
+});
+document.addEventListener('click', (e) => {
+    if (popPointer === 'mouse') return;                    // mouse: hover only
+    const row = e.target.closest && e.target.closest('.has-pop');
+    if (row && !(popPinned && popRow === row)) { showPop(row); popPinned = true; } else hidePop();
+});
+window.addEventListener('scroll', placePop, { passive: true, capture: true });
+window.addEventListener('resize', placePop);
+
+// texts for the overview (numbers that change are added when the data is drawn)
+const OV_POPS = {
+    p_total: 'Every query Pi-hole logged in this time range (and for the domains, if the profile has some).',
+    p_invalid: 'Queries with no reply time recorded: no answer came back, or Pi-hole didn\'t log one. Left out of everything below.',
+    p_valid: 'Total queries minus unsuccessful: every query that got a reply.',
+    p_blocked: 'Blocked: queries Pi-hole blocked (gravity, deny lists, regex…).\nIgnored: replies this profile\'s settings leave out, e.g. Pi-hole\'s cache answers when Queries = upstream, reverse (PTR) lookups, or replies outside the latency cutoffs.\nThe % is both together, of all queries.',
+    p_analyzed: 'The queries the latency numbers are worked out from: total valid − blocked − ignored.',
+    p_avg: 'Average reply time of the analyzed queries. A few slow replies pull it up, so compare it with the median.',
+    p_std: 'How spread out the reply times are. Large next to the average = a mix of instant cache answers and slow lookups.',
+    p_med: 'Half of the analyzed queries were answered faster than this: the typical query.',
+    p_95: '95% of the analyzed queries were answered faster than this; the slowest 5% took longer.',
+    u_total: 'Queries Unbound answered since it last started: hits + misses. Includes Pi-hole\'s own lookups (e.g. DNSSEC), so it differs from Pi-hole\'s numbers.',
+    u_hits: 'Answered from Unbound\'s own cache, without asking upstream (stale answers included). % of Unbound\'s queries.',
+    u_miss: 'Unbound had to ask upstream for these: your forwarders, or the root and authoritative servers. % of Unbound\'s queries.',
+    u_pre: 'Records Unbound refreshed in the background (prefetch, and after serving a stale answer), so the next client gets a cached answer. % of hits.',
+    u_exp: 'Answers served from expired cache (serve-expired): instant for the client, refreshed by Unbound in the background. % of all answers.',
+    u_sf: 'SERVFAIL: Unbound couldn\'t get an answer (upstream down, timeout or DNSSEC failure). Amber from 1%, red from 5%. % of all answers.\nNXDOMAIN: the name doesn\'t exist. REFUSED: Unbound refused to answer (e.g. access-control).',
+    dc_total: 'Queries dnscrypt-proxy received since it started, and how many per second on average.',
+    dc_avg: 'dnscrypt-proxy\'s own average response time since it started, cache answers included.',
+    dc_hm: 'Answered from dnscrypt-proxy\'s cache / sent to a resolver, since it started. % is the hit rate.',
+    dc_up: 'How long dnscrypt-proxy has been running. Its counters start again from zero when it restarts.',
+    dc_blk: 'Queries dnscrypt-proxy blocked with its own block lists (not Pi-hole\'s).',
+    dc_res_sum: 'Healthy = in use and answering (97%+ success).\nPassive = idle, warming up, or not used for 5 minutes (stale).\nBad = degraded (90–97% success) or failing (under 90%).',
+    dc_fast: 'The healthy resolver with the lowest average response.',
+    dcb_wavg: 'Average response of the healthy resolvers, weighted by their recent queries: close to what Pi-hole actually gets (since dnscrypt-proxy started).',
+    dcb_fast: 'Fastest healthy resolver.',
+    dcb_slow: 'Slowest healthy resolver: how wide the spread is among the ones in use.',
+    dcb_bad: 'Resolvers under 97% success: degraded (90–97%) / failing (under 90%). Green when there are none.',
+    mem_msg_txt: 'Message cache: whole answers, ready to send. Used / limit (msg-cache-size).',
+    mem_rr_txt: 'RRset cache: the individual records answers are built from. Used / limit (rrset-cache-size).'
+};
+function popTarget(id) { const el = $(id); return el ? el.closest('.stat-row, .stat-grid-row > div, .mem-half') : null; }
+document.addEventListener('DOMContentLoaded', () => Object.entries(OV_POPS).forEach(([id, t]) => setPop(popTarget(id), t)));
+
 function generateSplitBarDatasets(dataA, dataB, labelA, labelB, colorA, colorB, hiddenA, hiddenB) {
     const backA = [], frontA = [], backB = [], frontB = [];
     for(let i=0; i<dataA.length; i++) {
@@ -1948,9 +2130,11 @@ const CHART_DEFINITIONS = {
     lat: { fields: ['average', 'p95'], labels: ['Average', '95th %'], colors: ['avg', 'p95'], mult: 1.2,
            opts: { 'Average': 'average', 'Median': 'median', '95th %': 'p95', 'Std Dev': 'stddev' }, sel: ['Average', '95th %'] },
     unb: { fields: ['messages', 'rrsets'], labels: ['Msg', 'RRset'], colors: ['msg', 'rr'], mult: 1.2 },
-    mem: { fields: ['cache_mb_msg', 'cache_mb_rr'], labels: ['Msg MB', 'RRset MB'], colors: ['mem_msg', 'mem_rr'], mult: 1.2 },
     // Unbound cache: each run's hit rate, on a fixed 0-100% scale
-    eff: { fields: [d => { const t = (d.diff_hits || 0) + (d.diff_miss || 0); return t > 0 ? Math.round(d.diff_hits * 1000 / t) / 10 : null; }, null], labels: ['Hit rate', ''], colors: ['diff_hit', 'diff_miss'], mult: 1, max: 100 },
+    // hit rate, and the share answered stale (serve-expired): the gap between the two is fresh cache hits
+    eff: { fields: [d => { const t = (d.diff_hits || 0) + (d.diff_miss || 0); return t > 0 ? Math.round(d.diff_hits * 1000 / t) / 10 : null; },
+                    d => { const t = (d.diff_hits || 0) + (d.diff_miss || 0); return (t > 0 && d.ue !== undefined && d.ue !== null) ? Math.min(100, Math.round(d.ue * 1000 / t) / 10) : null; }],
+           labels: ['Hit rate', 'Stale'], colors: ['diff_hit', 'stale'], mult: 1, max: 100 },
     up:  { fields: ['u_avg', 'u_med'], labels: ['Average', 'Median'], colors: ['up_avg', 'up_med'], mult: 1.2,
            opts: { 'Average': 'u_avg', 'Median': 'u_med', '95th %': 'u_p95', 'Std Dev': 'u_std' }, sel: ['Average', 'Median'] },
     // Unbound's own lookups per run: exact average; median / 95th % / std dev estimated from that run's buckets
@@ -1964,6 +2148,7 @@ const CHART_DEFINITIONS = {
 /** Main function to render history charts */
 function renderGenericHistory(key) {
     applyStatPick(key);
+    if (key === 'unb') applyUnbView();
     if (!fullHistoryData.length) return;
     const cfg = AppState.charts[key];
     const def = CHART_DEFINITIONS[key];
@@ -2044,7 +2229,7 @@ function renderGenericHistory(key) {
                 callbacks: { label: (context) => {
                     let label = (context.dataset.label || '') + ': ';
                     if (context.parsed.y !== null) {
-                        if (key === 'unb') label += context.parsed.y; 
+                        if (key === 'unb') label += AppState.charts.unb.view === 'pct' ? Number(context.parsed.y).toFixed(2) + '%' : (AppState.charts.unb.view === 'mb' ? Number(context.parsed.y).toFixed(2) + ' MB' : context.parsed.y);
                         else if (key === 'dct') label += Number(context.parsed.y).toFixed(2) + ' ms';
                         else if (key === 'dce' || key === 'eff') label += Number(context.parsed.y).toFixed(1) + '%';
                         else if (CHART_DEFINITIONS[key].opts) label += Number(context.parsed.y).toFixed(2) + ' ms';
@@ -2053,6 +2238,9 @@ function renderGenericHistory(key) {
                     const d = data[context.dataIndex - (labels.length - data.length)];   // charts with few points are padded at the start
                     if (key === 'eff' && d) label += ` (${d.diff_hits || 0} hits / ${d.diff_miss || 0} misses)`;
                     if (key === 'dce' && d) label += ` (${d.dc_hits || 0} hits / ${d.dc_miss || 0} misses)`;
+                    // how many queries a per-run average is made of: a point from a few queries can jump
+                    if (key === 'dct' && d) label += (d.dn === undefined) ? '' : (d.dn === null ? ' (since dnscrypt-proxy started)' : ` (from ${formatK(d.dn)} ${d.dn === 1 ? 'query' : 'queries'})`);
+                    if (key === 'uup' && d && d.un !== undefined && d.un !== null && context.datasetIndex === 0) label += ` (from ${formatK(d.un)} ${d.un === 1 ? 'lookup' : 'lookups'})`;
                     return label;
                 }}
             }
@@ -2432,7 +2620,7 @@ function renderCustomBar(containerId, config, total) {
 // redraw every chart (after a theme change, or when the layout shows cards that were hidden)
 function refreshAllCharts() {
     if (globalData) { renderSnapshotCharts(globalData); renderUpstreamDistChart(globalData); renderUnboundDistChart(globalData); }
-    if (fullHistoryData.length) ['lat','unb','eff','mem','up','uup','dct','dce'].forEach(k => renderGenericHistory(k));
+    if (fullHistoryData.length) ['lat','unb','eff','up','uup','dct','dce'].forEach(k => renderGenericHistory(k));
 }
 function applyTheme(theme) {
     AppState.theme = theme;
@@ -2455,7 +2643,7 @@ function applyTheme(theme) {
         renderUnboundDistChart(globalData); 
     }
     if (fullHistoryData.length) { 
-        ['lat','unb','eff','mem','up','uup','dct','dce'].forEach(k => renderGenericHistory(k)); 
+        ['lat','unb','eff','up','uup','dct','dce'].forEach(k => renderGenericHistory(k)); 
     }
 }
 
@@ -2548,13 +2736,12 @@ async function fetchData() {
         
         if($('row-eff')) $('row-eff').style.display = unbDisplay;
         if($('row-unb')) $('row-unb').style.display = unbDisplay;
-        if($('row-mem')) $('row-mem').style.display = unbDisplay;
 
         // Populate Stats
         setTxt('p_total', s.total_queries);
         setTxt('p_invalid', s.unsuccessful); setTxt('p_invalid_pct', calcPct(s.unsuccessful, s.total_queries));
         setTxt('p_valid', s.total_valid);
-        setTxt('p_blocked', (Number(s.blocked)+Number(s.ignored)) + " / " + s.ignored);
+        setTxt('p_blocked', s.blocked + " / " + s.ignored);
         setTxt('p_blocked_pct', calcPct(Number(s.blocked)+Number(s.ignored), s.total_queries));
         setTxt('p_analyzed', s.analyzed); setTxt('p_analyzed_pct', calcPct(s.analyzed, s.total_queries));
 
@@ -2568,27 +2755,29 @@ async function fetchData() {
         if (u) {
             const isActive = u.status && u.status.toLowerCase().includes('active');
             const badg = $('u_status_badge');
-            badg.innerText = isActive ? "Active" : "Issue / Check";
+            badg.innerText = isActive ? "Unbound: Active" : "Unbound: Issue / Check";
             badg.className = "badge " + (isActive ? "bg-success" : "bg-danger");
 
             setTxt('u_total', Number(u.total_hits)+Number(u.total_miss));
             setTxt('u_hits', u.total_hits); setTxt('u_hit_pct', `(${u.ratio}%)`);
             setTxt('u_miss', u.total_miss); setTxt('u_miss_pct', `(${(100-parseFloat(u.ratio)).toFixed(2)}%)`);
             setTxt('u_pre', u.prefetch); setTxt('u_pre_pct', calcPct(u.prefetch, u.total_hits) + " of Hits");
+            renderUnboundHealth(u);
 
             if (u.stats) {
                 // u_avg / u_med / u_std / u_p95 are filled by renderUnboundDistChart (they follow its time range)
             }
 
             if(u.memory && u.memory.msg) {
-                setTxt('mem_msg_txt', `${u.memory.msg.used_mb}MB / ${u.memory.msg.limit_mb}MB (${u.memory.msg.percent}%)`);
+                const memTxt = (m) => `${Number(m.used_mb)} / ${Number(m.limit_mb)} MB · ${Number(m.percent) < 10 ? Number(m.percent).toFixed(1) : Math.round(m.percent)}%`;
+                setTxt('mem_msg_txt', memTxt(u.memory.msg)); setPop(popTarget('mem_msg_txt'), OV_POPS.mem_msg_txt + `\n${u.memory.msg.used_mb} MB of ${u.memory.msg.limit_mb} MB (${u.memory.msg.percent}%)`);
                 $('mem_msg_bar').style.width = u.memory.msg.percent + "%";
-                setTxt('mem_rr_txt', `${u.memory.rrset.used_mb}MB / ${u.memory.rrset.limit_mb}MB (${u.memory.rrset.percent}%)`);
+                setTxt('mem_rr_txt', memTxt(u.memory.rrset)); setPop(popTarget('mem_rr_txt'), OV_POPS.mem_rr_txt + `\n${u.memory.rrset.used_mb} MB of ${u.memory.rrset.limit_mb} MB (${u.memory.rrset.percent}%)`);
                 $('mem_rr_bar').style.width = u.memory.rrset.percent + "%";
             }
             if(u.cache_count) { setTxt('ucc_msg', u.cache_count.messages); setTxt('ucc_rr', u.cache_count.rrsets); }
         }
-        renderDnscrypt(data);
+        renderDnscrypt(data); requestAnimationFrame(equalizeOvBoxes);
 
         if (isNew) {
             renderSnapshotCharts(data);
@@ -2602,7 +2791,7 @@ async function fetchData() {
                 let h = [];
                 try { h = JSON.parse(await hResp.text()); } catch (e) { console.warn('History file could not be read:', e); }
                 fullHistoryData = Array.isArray(h) ? h.filter(d => d && typeof d.date === 'string') : [];   // skip damaged entries
-                ['lat','unb','eff','mem','up','uup','dct','dce'].forEach(k => renderGenericHistory(k));
+                ['lat','unb','eff','up','uup','dct','dce'].forEach(k => renderGenericHistory(k));
                 $('row-uup').style.display = fullHistoryData.some(d => Array.isArray(d.ub)) ? 'flex' : 'none';
                 renderUnboundDistChart(data);   // its 12H / 24H / 7D / 30D ranges come from history
                 Object.keys(AppState.charts).forEach(k => { if (AppState.charts[k].mode === 'cust') { limitCustom(k); if (k !== 'unbDist') renderGenericHistory(k); } });
@@ -2647,6 +2836,17 @@ function fmtUptime(sec) {
     const d = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
     return d ? `${d}d ${h}h` : (h ? `${h}h ${m}m` : `${m}m`);
 }
+// side by side, both box rows get the same height (dnscrypt-proxy's labels can take two lines): borders and values line up
+function equalizeOvBoxes() {
+    const rows = [...document.querySelectorAll('#row-system .ov-col > .stat-grid-row')];
+    rows.forEach(r => r.style.minHeight = '');
+    const shown = rows.filter(r => r.offsetParent);
+    if (window.innerWidth < 992 || shown.length < 2) return;
+    const h = Math.max(...shown.map(r => r.offsetHeight));
+    shown.forEach(r => r.style.minHeight = h + 'px');
+}
+window.addEventListener('resize', () => { clearTimeout(equalizeOvBoxes.t); equalizeOvBoxes.t = setTimeout(equalizeOvBoxes, 120); });
+
 function renderDnscrypt(data) {
     const dc = data.dnscrypt, st = data.dnscrypt_state || 'not_installed';
     // its card shows when Pi-hole uses dnscrypt-proxy: with its stats, or with why they can't be read
@@ -2718,14 +2918,14 @@ function renderDnscrypt(data) {
     setTxt('dc_res_sum', (dc.resolvers || []).length ? `${gn('healthy')} / ${gn('idle') + gn('warming') + gn('stale')} / ${gn('degraded') + gn('failing')}` : '--');
     setTxt('dc_fast', dc.fastest ? Number(dc.fastest.ms).toFixed(2) + ' ms' : '--');
     setTxt('dc_fast_name', dc.fastest ? `(${dc.fastest.name})` : '');
-    $('dc_fast_name').title = dc.fastest ? dc.fastest.name : '';    // long names are cut short
+    setPop(popTarget('dc_fast'), OV_POPS.dc_fast + (dc.fastest ? `\n${dc.fastest.name}` : ''));    // long names are cut short in the row
     // boxes that mean something with 1 resolver or 150
     const ms = v => (v === null || v === undefined || v === '') ? '--' : Number(v).toFixed(2) + ' ms';
     setTxt('dcb_wavg', ms(dc.weighted_avg));
     setTxt('dcb_fast', ms(dc.fastest ? dc.fastest.ms : null));
-    $('dcb_fast_box').title = dc.fastest ? `Fastest healthy resolver: ${dc.fastest.name}` : 'Fastest healthy resolver';
+    setPop($('dcb_fast_box'), dc.fastest ? `Fastest healthy resolver: ${dc.fastest.name}` : OV_POPS.dcb_fast);
     setTxt('dcb_slow', ms(dc.slowest ? dc.slowest.ms : null));
-    $('dcb_slow_box').title = dc.slowest ? `Slowest healthy resolver: ${dc.slowest.name}` : 'Slowest healthy resolver';
+    setPop($('dcb_slow_box'), dc.slowest ? `Slowest healthy resolver: ${dc.slowest.name}\nHow wide the spread is among the ones in use.` : OV_POPS.dcb_slow);
     const bad = gn('degraded') + gn('failing');
     setTxt('dcb_bad', (dc.resolvers || []).length ? `${gn('degraded')} / ${gn('failing')}` : '--');
     $('dcb_bad').style.color = bad > 0 ? 'var(--acc-red)' : 'var(--acc-green)';
@@ -3361,6 +3561,7 @@ function pollApply(before) {
 
 // Init
 loadState();
+initChartResize();
 applyLayout('');
 fetchData();
 initSettingsUi();

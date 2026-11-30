@@ -22,7 +22,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 
-VERSION="v5.1.0"
+VERSION="v5.0.0"
 UPSTREAM_DIST_MIN_CUTOFF="4"  # Minimum latency (ms) for the Upstream Graph
 UPDATE_MSG=""
 
@@ -1056,6 +1056,7 @@ collect_unbound_async() {
     # Single awk pass: counters, histogram buckets (>2ms only) and estimated stats
     printf '%s\n' "$raw_stats" | awk -F'=' -v lm="$u_lim_msg" -v lr="$u_lim_rr" '
         function v(k) { return (k in s) ? s[k] : 0 }
+        function h(k) { return (k in s) ? s[k] + 0 : "null" }
         { s[$1] = $2 }
         /^histogram\./ { has_h = 1
             if ($1 ~ /^histogram\.000000\.(002048|004096)\.to/) b[1] += $2
@@ -1077,6 +1078,11 @@ collect_unbound_async() {
             for (i = 1; i <= 9; i++) { b[i] += 0; printf "H_B%d=\"%.0f\"; ", i, b[i] } ; printf "\n"
             # exact average of its lookups (ms), how many, and its uptime: lets history work out each run on its own
             printf "U_REC_AVG=\"%.4f\"; U_REC_N=\"%.0f\"; U_UP=\"%.0f\"\n", v("total.recursion.time.avg") * 1000, v("total.num.recursivereplies"), v("time.up")
+            # answers served from expired cache (serve-expired), answer codes, DNSSEC, and signs of trouble
+            printf "U_EXP=\"%s\"\n", h("total.num.expired")
+            printf "U_RC_NOERR=\"%s\"; U_RC_NXD=\"%s\"; U_RC_SF=\"%s\"; U_RC_REF=\"%s\"; U_RC_NODATA=\"%s\"\n", h("num.answer.rcode.NOERROR"), h("num.answer.rcode.NXDOMAIN"), h("num.answer.rcode.SERVFAIL"), h("num.answer.rcode.REFUSED"), h("num.answer.rcode.nodata")
+            printf "U_SECURE=\"%s\"; U_BOGUS=\"%s\"\n", h("num.answer.secure"), h("num.answer.bogus")
+            printf "U_RLMAX=\"%s\"; U_RLEXC=\"%s\"; U_RLOVW=\"%s\"; U_TOUT=\"%s\"; U_DISC=\"%s\"; U_UNW=\"%s\"\n", h("total.requestlist.max"), h("total.requestlist.exceeded"), h("total.requestlist.overwritten"), h("total.num.queries_timed_out"), h("total.num.queries_discard_timeout"), h("unwanted.replies")
 
             # Estimated stats based ONLY on valid >2ms buckets (logarithmic interpolation)
             bounds[1]=2; widths[1]=6; bounds[2]=8; widths[2]=8; bounds[3]=16; widths[3]=16
@@ -1233,6 +1239,16 @@ load_dnscrypt_results() {
     return 0
 }
 
+# One line on Unbound's health: queries dropped or answered too late, DNSSEC failures, busiest moment
+unbound_health() {
+    local p=()
+    [ "${U_DROPPED:-0}" -gt 0 ] && p+=("$U_DROPPED dropped")
+    [ "$U_BOGUS" != null ] && [ "${U_BOGUS:-0}" -gt 0 ] && p+=("$U_BOGUS DNSSEC failed")
+    local out; [ ${#p[@]} -gt 0 ] && out=$(IFS=,; echo "${p[*]}" | sed 's/,/, /g') || out="OK"
+    [ "$U_RLMAX" != null ] && out="$out, peak $U_RLMAX waiting"
+    echo "$out"
+}
+
 # Loads Unbound results and pre-computes all derived values in a single awk call
 load_unbound_results() {
     [ -n "$PID_UNB" ] && wait "$PID_UNB" 2>/dev/null
@@ -1240,13 +1256,21 @@ load_unbound_results() {
     U_TOTAL=0; U_HITS=0; U_MISS=0; U_PRE=0; U_MEM_MSG=0; U_MEM_RR=0; U_LIM_MSG=0; U_LIM_RR=0
     UCC_MSG=0; UCC_RR=0; H_B1=0; H_B2=0; H_B3=0; H_B4=0; H_B5=0; H_B6=0; H_B7=0; H_B8=0; H_B9=0
     U_AVG="0"; U_MED="0"; U_STD="0.00"; U_P95="0.00"
+    U_EXP=null; U_RC_NOERR=null; U_RC_NXD=null; U_RC_SF=null; U_RC_REF=null; U_RC_NODATA=null; U_SECURE=null; U_BOGUS=null
+    U_RLMAX=null; U_RLEXC=null; U_RLOVW=null; U_TOUT=null; U_DISC=null; U_UNW=null
     if [ -f "$WORK_DIR/unbound.vars" ]; then source "$WORK_DIR/unbound.vars"; rm -f "$WORK_DIR/unbound.vars"; fi
     [ -z "$U_STATE" ] && { [ "$HAS_UNBOUND" = "true" ] && U_STATE="active" || U_STATE="not_installed"; }
     local _k _v
     while IFS='=' read -r _k _v; do [ -n "$_k" ] && printf -v "$_k" '%s' "$_v"; done < <(
         awk -v t="${U_TOTAL:-0}" -v h="${U_HITS:-0}" -v m="${U_MISS:-0}" -v p="${U_PRE:-0}" \
             -v mm="${U_MEM_MSG:-0}" -v lm="${U_LIM_MSG:-0}" -v mr="${U_MEM_RR:-0}" -v lr="${U_LIM_RR:-0}" \
-            -v a="${U_AVG:-0}" -v d="${U_MED:-0}" 'BEGIN {
+            -v a="${U_AVG:-0}" -v d="${U_MED:-0}" -v ex="$U_EXP" -v sf="$U_RC_SF" \
+            -v dr="$U_RLEXC $U_RLOVW $U_TOUT $U_DISC" 'BEGIN {
+            # stale answers and SERVFAIL as a share of all answers; queries dropped or answered too late
+            printf "U_PCT_EXP=%s\n", (ex == "null" ? "null" : sprintf("%.2f", (t > 0 ? ex / t * 100 : 0)))
+            printf "U_PCT_SF=%s\n", (sf == "null" ? "null" : sprintf("%.2f", (t > 0 ? sf / t * 100 : 0)))
+            n = split(dr, x, " "); dsum = 0; for (i = 1; i <= n; i++) if (x[i] != "null") dsum += x[i]
+            printf "U_DROPPED=%d\n", dsum
             printf "U_PCT_HIT=%.2f\nU_PCT_MISS=%.2f\n", (t > 0 ? h / t * 100 : 0), (t > 0 ? m / t * 100 : 0)
             printf "U_PCT_PRE=%.2f\n", (h > 0 ? p / h * 100 : 0)
             printf "U_PCT_MEM_MSG=%.2f\nU_PCT_MEM_RR=%.2f\n", (lm > 0 ? mm / lm * 100 : 0), (lr > 0 ? mr / lr * 100 : 0)
@@ -2086,6 +2110,9 @@ print_text_report() {
             R_LINES+=("Cache Hits    : $U_HITS ($U_PCT_HIT%)")
             R_LINES+=("Cache Misses  : $U_MISS ($U_PCT_MISS%)")
             R_LINES+=("Prefetch Jobs : $U_PRE ($U_PCT_PRE% of Hits)")
+            [ "$U_EXP" != null ] && R_LINES+=("Stale Answers : $U_EXP ($U_PCT_EXP%)")
+            [ "$U_RC_SF" != null ] && R_LINES+=("SERVFAIL      : $U_RC_SF ($U_PCT_SF%)")
+            [ "$U_RLMAX$U_TOUT$U_BOGUS" != nullnullnull ] && R_LINES+=("Health        : $(unbound_health)")
             R_LINES+=("----- Cache Memory Usage (Used / Limit) -----")
             R_LINES+=("Msg Cache   : ${U_MB_MSG}MB / ${U_MB_LIM_MSG}MB  ($U_PCT_MEM_MSG%)")
             R_LINES+=("RRset Cache : ${U_MB_RR}MB / ${U_MB_LIM_RR}MB ($U_PCT_MEM_RR%)")
@@ -2265,6 +2292,10 @@ print_json_report() {
         # ------------------------
 
         U_JSON="$U_JSON, \"rec_avg_ms\": ${U_REC_AVG:-0}, \"rec_n\": ${U_REC_N:-0}, \"rec_up\": ${U_UP:-0}"
+        U_JSON="$U_JSON, \"u_expired\": ${U_EXP:-null}"
+        if [ "${U_RC_NOERR:-null}" != null ]; then U_JSON="$U_JSON, \"rcode\": {\"noerror\": $U_RC_NOERR, \"nxdomain\": $U_RC_NXD, \"servfail\": $U_RC_SF, \"refused\": $U_RC_REF, \"nodata\": $U_RC_NODATA}"; else U_JSON="$U_JSON, \"rcode\": null"; fi
+        U_JSON="$U_JSON, \"dnssec\": {\"secure\": ${U_SECURE:-null}, \"bogus\": ${U_BOGUS:-null}}"
+        U_JSON="$U_JSON, \"health\": {\"rl_max\": ${U_RLMAX:-null}, \"exceeded\": ${U_RLEXC:-null}, \"overwritten\": ${U_RLOVW:-null}, \"timed_out\": ${U_TOUT:-null}, \"discard_timeout\": ${U_DISC:-null}, \"unwanted\": ${U_UNW:-null}, \"dropped\": ${U_DROPPED:-0}}"
         if [ "$((H_B1 + H_B2 + H_B3 + H_B4 + H_B5 + H_B6 + H_B7 + H_B8 + H_B9))" -gt 0 ]; then H_JSON=", \"histogram\": {\"b1\": $H_B1, \"b2\": $H_B2, \"b3\": $H_B3, \"b4\": $H_B4, \"b5\": $H_B5, \"b6\": $H_B6, \"b7\": $H_B7, \"b8\": $H_B8, \"b9\": $H_B9 }"; U_JSON="$U_JSON$H_JSON"; fi
         U_JSON="$U_JSON}"; JSTR="$JSTR$U_JSON"
     else JSTR="${JSTR}null"; fi
@@ -2380,7 +2411,7 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
             # counters went down = dnscrypt-proxy restarted: everything since then is new
             if [ "$DC_DH" -lt 0 ] || [ "$DC_DM" -lt 0 ]; then DC_DH=$DC_HITS; DC_DM=$DC_MISS; fi
         fi
-        DC_RUN_AVG=$DC_AVG
+        DC_RUN_AVG=$DC_AVG; DC_RUN_N=null   # null = no previous run to compare with: the average since dnscrypt-proxy started
         if [[ "$PREV_SNAP" =~ \"dc_queries\":[[:space:]]*([0-9]+) ]]; then
             P_DQ="${BASH_REMATCH[1]}"; P_DA=""; P_DU=0
             [[ "$PREV_SNAP" =~ \"dc_avg_raw\":[[:space:]]*([0-9.]+) ]] && P_DA="${BASH_REMATCH[1]}"
@@ -2388,9 +2419,10 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
             # same dnscrypt-proxy run (uptime went up, count didn't go down): average of the queries in between
             if [ -n "$P_DA" ] && [ "$DC_UPTIME" -ge "$P_DU" ] && [ "$DC_TOTAL" -ge "$P_DQ" ]; then
                 DC_RUN_AVG=$(awk -v a="$DC_AVGRAW" -v n="$DC_TOTAL" -v pa="$P_DA" -v pn="$P_DQ" 'BEGIN { if (n > pn) printf "%.2f", (a * n - pa * pn) / (n - pn); else print "null" }')
+                DC_RUN_N=$((DC_TOTAL - P_DQ))   # how many queries that average is made of
             fi
         fi
-        NEW_ENTRY="${NEW_ENTRY%\}},\"dc_avg\":$DC_RUN_AVG,\"dc_hits\":$DC_DH,\"dc_miss\":$DC_DM}"
+        NEW_ENTRY="${NEW_ENTRY%\}},\"dc_avg\":$DC_RUN_AVG,\"dn\":$DC_RUN_N,\"dc_hits\":$DC_DH,\"dc_miss\":$DC_DM}"
     fi
     # Unbound: how much each latency bucket grew since the last run, and the exact average of this run's
     # lookups. Lets the dashboard show 12h / 24h / 7d / 30d distributions and a per-run history.
@@ -2416,6 +2448,19 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
         [ "$U_RUN_N" -gt 0 ] || U_RUN_AVG=null
         U_UB=$(IFS=,; echo "${U_DB[*]}")
         NEW_ENTRY="${NEW_ENTRY%\}},\"ub\":[${U_UB}],\"ua\":${U_RUN_AVG},\"un\":${U_RUN_N}}"
+        # stale answers (serve-expired) and SERVFAIL since the last run; Unbound restarted = all of them are new
+        U_RE=null; U_RSF=null
+        if [ "$U_EXP" != null ]; then
+            U_RE=$U_EXP; pv=""
+            [ "$U_NEW" = false ] && [[ "$PREV_SNAP" =~ \"u_expired\":[[:space:]]*([0-9]+) ]] && pv="${BASH_REMATCH[1]}"
+            [ -n "$pv" ] && [ "$U_EXP" -ge "$pv" ] && U_RE=$((U_EXP - pv))
+        fi
+        if [ "$U_RC_SF" != null ]; then
+            U_RSF=$U_RC_SF; pv=""
+            [ "$U_NEW" = false ] && [[ "$PREV_SNAP" =~ \"servfail\":[[:space:]]*([0-9]+) ]] && pv="${BASH_REMATCH[1]}"
+            [ -n "$pv" ] && [ "$U_RC_SF" -ge "$pv" ] && U_RSF=$((U_RC_SF - pv))
+        fi
+        NEW_ENTRY="${NEW_ENTRY%\}},\"ue\":${U_RE},\"usf\":${U_RSF}}"
     fi
     [ -n "$UPHIST_JSON" ] && NEW_ENTRY="${NEW_ENTRY%\}},\"u_by\":$UPHIST_JSON}"
     mkdir -p "$(dirname "$HIST_PATH")"

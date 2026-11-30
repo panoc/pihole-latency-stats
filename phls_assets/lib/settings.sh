@@ -70,7 +70,8 @@ PHLS_SCHEMA=(
 )
 
 # The dashboard cards the layout can order / hide (sys = the overview, always at the top)
-PHLS_CARDS="sys dist lat up-dist up unb-dist uup eff unb mem dc dct dce up-tab"
+PHLS_CARDS="sys dist lat up-dist up unb-dist uup eff unb dc dct dce"
+PHLS_CARDS_OLD="mem up-tab"   # cards that were merged into others: still accepted in saved layouts, ignored by the dashboard
 
 # Which profile type each setting applies to: d = dashboard, r = report, dr = both (default)
 declare -A PHLS_SCOPE=(
@@ -125,7 +126,7 @@ phls_valid() {
             [ -z "$val" ] && return 0
             local c ok=true
             [ ${#val} -le 400 ] && [[ "$val" =~ ^-?[a-z-]+(,-?[a-z-]+)*$ ]] || ok=false
-            [ "$ok" = true ] && for c in ${val//,/ }; do [[ " $PHLS_CARDS " == *" ${c#-} "* ]] || ok=false; done
+            [ "$ok" = true ] && for c in ${val//,/ }; do [[ " $PHLS_CARDS $PHLS_CARDS_OLD " == *" ${c#-} "* ]] || ok=false; done
             [ "$ok" = true ] || { echo "card names separated by commas (a - in front hides one), from: ${PHLS_CARDS// /, }"; return 1; } ;;
         *) echo "bad schema"; return 1 ;;
     esac
