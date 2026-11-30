@@ -58,12 +58,12 @@ Open `http://<your-pi-ip>:8080/` in a browser. If you don't remember the address
 
 ### Cards
 
-- **System performance overview:** Pi-hole's totals (queries, blocked, analyzed) and its average, median and 95th percentile, next to Unbound's hits, misses, prefetch and cache memory.
+- **System performance overview:** Pi-hole's totals (queries, blocked, analyzed) and its average, median and 95th percentile, next to Unbound's hits, misses, prefetch, stale answers, SERVFAIL, health and cache memory.
 - **Pi-hole (global) latency distribution:** every answered query, grouped into your speed tiers. Use the buttons **12H · 24H · 7D · 30D · All Time · Custom** to pick the time range.
 - **Pi-hole (upstream) latency distribution:** only the queries that Pi-hole sent to an upstream server. With more than one upstream server you get a **server selector** in its header; see [section 7](#7-upstream-statistics).
 - **Upstream servers:** the Pi-hole upstream history (*ms*), and with more than one upstream server a comparison table above it; see [section 7](#7-upstream-statistics).
 - **Unbound - upstream/root latency distribution:** how long Unbound took for its own lookups. Use **12H · 24H · 7D · 30D · Custom · Since start** to pick the time range. *Since start* is everything since Unbound last started. The other ranges are built from the history (recorded from PHLS 5.1 on), so they work even across Unbound restarts.
-- **Unbound:** Unbound's cache hit rate, cache memory and cached items. If there is nothing to show, the card says why, e.g. *Not installed* or *Not used*; see [section 8](#8-unbound-and-dnscrypt-proxy).
+- **Unbound:** Unbound's cache hit rate, and the **Unbound cache** chart: a drop-down picks cached items, memory in MB, or memory as a % of its limit (the limit as set now). If there is nothing to show, the card says why, e.g. *Not installed* or *Not used*; see [section 8](#8-unbound-and-dnscrypt-proxy).
 - **History charts:** one point per analysis, for Pi-hole, upstream and Unbound. The *(ms)* charts have **two drop-downs** next to their legend: pick the two values to draw (Average, Median, 95th %, Std Dev, or None for just one). **Unbound upstream (ms)** shows Unbound's own lookups per run: the average is exact, the median, 95th % and std dev are estimated from Unbound's latency buckets. The **cache hit rate** charts show each run's hit rate on a 0–100% scale.
 
 ### Chart controls
@@ -77,6 +77,8 @@ Open `http://<your-pi-ip>:8080/` in a browser. If you don't remember the address
 | **−** | Collapse or expand the card. |
 
 Which cards are shown, and in which order, is set per profile in **⚙ Manage → Settings → Layout**. Collapsed cards, chart types, the picked values and the theme are remembered by your browser.
+
+**Chart height:** drag the small bar under a chart to make it taller or shorter. Double-click it (double-tap on a phone) to go back to the normal size; **↕** does the same for a resized chart, and otherwise switches between normal and tall. Heights are remembered by your browser.
 
 ### Themes
 
@@ -344,6 +346,16 @@ Hits, misses and prefetch are Unbound's own totals **since Unbound last started*
 >     serve-expired-client-timeout: 0
 > ```
 > Then run `sudo systemctl restart unbound`. Your DNS works either way; only the counters are affected.
+
+#### Stale answers, SERVFAIL and health
+
+*New in 5.2.* Under prefetch, the overview shows three more lines, also since Unbound last started:
+
+- **Stale Answers:** answers served from **expired** cache (`serve-expired`). The client gets them instantly and Unbound refreshes the record in the background. A high share is normal with `serve-expired: yes`: it is why Unbound looks so fast to Pi-hole. With `serve-expired-client-timeout: 0` these are part of the hits, so *hits minus stale* are the fresh hits. The **cache hit rate** chart draws them per run as a second series, **Stale**.
+- **SERVFAIL:** answers Unbound couldn't get: upstream down or timing out, or a DNSSEC failure. Amber from 1%, red from 5%. Next to it: NXDOMAIN (name doesn't exist) and REFUSED counts.
+- **Health:** *OK* in green, or what went wrong: queries **dropped** (request list full, overwritten, or waited too long) and **DNSSEC failed** (bogus answers). Amber when under 1% of answers, red from 1%. The grey hint shows the most queries waiting at once and how many answers were DNSSEC-signed. Hover (or tap, on a phone) for every counter, including unexpected replies (late replies, or spoofing attempts if the number keeps rising).
+
+SERVFAIL, NXDOMAIN, REFUSED and the DNSSEC counts need `extended-statistics: yes`; without it those lines are left out.
 
 ### dnscrypt-proxy
 

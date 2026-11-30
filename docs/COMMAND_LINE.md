@@ -102,7 +102,7 @@ The values are checked exactly as in the dashboard, then applied, and the profil
 | `UPSTREAM_BY_PROVIDER` | Group upstream servers by provider | `true`, `false` |
 | `MAX_HISTORY_ENTRIES` | History points kept | 100–200000 |
 | `ENABLE_CACHE` | Daily cache | `true`, `false` |
-| `DASH_LAYOUT` | Dashboard layout | card names separated by commas, `-` in front hides one, e.g. `dist,up-dist,-dct,lat`; empty = default. Cards (default order): `sys dist lat up-dist up unb-dist uup eff unb mem dc dct dce` |
+| `DASH_LAYOUT` | Dashboard layout | card names separated by commas, `-` in front hides one, e.g. `dist,up-dist,-dct,lat`; empty = default. Cards (default order): `sys dist lat up-dist up unb-dist uup eff unb dc dct dce` |
 
 ```bash
 sudo phls set default RUN_EVERY=60
