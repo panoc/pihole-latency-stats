@@ -1,6 +1,6 @@
-# 📘 Pi-hole Latency Stats 5.0: User Guide
+# 📘 Pi-hole Latency Stats 5.2: User Guide
 
-This guide covers everything you can do with PHLS 5.0 (dashboard 3.0), from the dashboard to the settings, profiles, reports and updates. You don't need the command line for any of it. Where a command exists, it is mentioned for those who prefer it; all commands are in the [Command Line guide](COMMAND_LINE.md).
+This guide covers everything you can do with PHLS 5.2 (dashboard 3.2), from the dashboard to the settings, profiles, reports and updates. You don't need the command line for any of it. Where a command exists, it is mentioned for those who prefer it; all commands are in the [Command Line guide](COMMAND_LINE.md).
 
 ## 📑 Contents
 
@@ -11,7 +11,7 @@ This guide covers everything you can do with PHLS 5.0 (dashboard 3.0), from the 
 5. [Profiles](#5-profiles)
 6. [Reports](#6-reports)
 7. [Upstream statistics](#7-upstream-statistics)
-8. [Unbound](#8-unbound)
+8. [Unbound and dnscrypt-proxy](#8-unbound-and-dnscrypt-proxy)
 9. [Starting over: Clear history and Reset everything](#9-starting-over-clear-history-and-reset-everything)
 10. [Updating](#10-updating)
 11. [Upgrading from v4](#11-upgrading-from-v4)
@@ -54,27 +54,36 @@ Open `http://<your-pi-ip>:8080/` in a browser. If you don't remember the address
 | **▶ Run now** | Runs the analysis right away, without waiting for the schedule. No password needed. While it runs, the header says *Running now…*, and the page refreshes by itself when it's done. It works at most once a minute per profile. |
 | **Auto-refresh in 60s** | The page checks for new data every minute. It downloads the history only when a new analysis has run. |
 | **default ▾** | Switches between your dashboard profiles (shown when you have more than one). |
-| **⚙ Manage** | Profiles, settings, reports and updates. A yellow badge like `⬆ 5.0.1` means an update is available. |
+| **⚙ Manage** | Profiles, settings, reports and updates. A yellow badge like `⬆ 5.2.1` means an update is available. |
 
 ### Cards
 
-- **System performance overview:** Pi-hole's totals (queries, blocked, analyzed) and its average, median and 95th percentile, next to Unbound's hits, misses, prefetch and cache memory.
+- **System performance overview:** Pi-hole's totals (queries, blocked, analyzed) and its average, median and 95th percentile, next to Unbound's hits, misses, prefetch, stale answers, SERVFAIL, health and cache memory.
 - **Pi-hole (global) latency distribution:** every answered query, grouped into your speed tiers. Use the buttons **12H · 24H · 7D · 30D · All Time · Custom** to pick the time range.
-- **Pi-hole (upstream) latency distribution:** only the queries that Pi-hole sent to an upstream server. With more than one upstream server you get a **server selector** and a **comparison table**; see [section 7](#7-upstream-statistics).
-- **Unbound:** Unbound's own response times, cache hit rate, cache memory and cached items. If there is nothing to show, the card says why, e.g. *Not installed* or *Not used*; see [section 8](#8-unbound).
-- **History charts:** one point per analysis, for Pi-hole, upstream and Unbound.
+- **Pi-hole (upstream) latency distribution:** only the queries that Pi-hole sent to an upstream server. With more than one upstream server you get a **server selector** in its header; see [section 7](#7-upstream-statistics).
+- **Upstream servers:** the Pi-hole upstream history (*ms*), and with more than one upstream server a comparison table above it; see [section 7](#7-upstream-statistics).
+- **Unbound - upstream/root latency distribution:** how long Unbound took for its own lookups. Use **12H · 24H · 7D · 30D · Custom · Since start** to pick the time range. *Since start* is everything since Unbound last started. The other ranges are built from the history (recorded from PHLS 5.1 on), so they work even across Unbound restarts.
+- **Unbound:** Unbound's cache hit rate, and the **Unbound cache** chart: a drop-down picks cached items, memory in MB, or memory as a % of its limit (the limit as set now). If there is nothing to show, the card says why, e.g. *Not installed* or *Not used*; see [section 8](#8-unbound-and-dnscrypt-proxy).
+- **History charts:** one point per analysis, for Pi-hole, upstream and Unbound. The *(ms)* charts have **two drop-downs** next to their legend: pick the two values to draw (Average, Median, 95th %, Std Dev, or None for just one). **Unbound upstream (ms)** shows Unbound's own lookups: the average is exact, the median, 95th % and std dev are estimated from Unbound's latency buckets. The **cache hit rate** charts show each run's hit rate on a 0–100% scale.
+
+  **What one point covers.** The Pi-hole charts recalculate your profile's whole time range at every run (e.g. *Last 91 Days*), so they move slowly. Unbound and dnscrypt-proxy only report totals since they started, so **dnscrypt-proxy (ms)** and **Unbound upstream (ms)** have a third drop-down:
+  - **Since start:** the resolver's own average since it last started; for dnscrypt-proxy, the same figure as its `/api/metrics`. Steady. Unbound gives only its average this way. *Default for dnscrypt-proxy.*
+  - **Last hour:** the exact average of the queries in the runs of the last hour, each run weighted by its number of queries. Shows real changes without jumping on one slow query. *Default for Unbound.*
+  - **Per run:** only the queries since the previous run. A run with a few queries and one slow one (e.g. one that waited for the resolver's timeout) jumps; the tooltip says how many queries a point is made of.
 
 ### Chart controls
 
 | Button | What it does |
 |---|---|
+| **12H … All Time · Custom** | The time range. On history charts, **All Time** is the whole history (30 days by default), and **Custom** picks a From – To range within it. The Pi-hole distribution cards have no Custom: their numbers are worked out on the Pi for fixed ranges (a [report profile](#6-reports) gives any range). |
 | **Log** | Logarithmic scale, so a few huge spikes don't flatten everything else. |
 | **↔** | Scroll through long history instead of squeezing it into the screen. |
 | **Bar / Line** | Switch the chart type. |
-| **↑ ↓** | Move the card up or down. |
 | **−** | Collapse or expand the card. |
 
-Your layout, collapsed cards, chart types and theme are remembered by your browser.
+Which cards are shown, and in which order, is set per profile in **⚙ Manage → Settings → Layout**. Collapsed cards, chart types, the picked values and the theme are remembered by your browser.
+
+**Chart height:** drag the small bar under a chart to make it taller or shorter. Double-click it (double-tap on a phone) to go back to the normal size; **↕** does the same for a resized chart, and otherwise switches between normal and tall. Heights are remembered by your browser.
 
 ### Themes
 
@@ -108,6 +117,8 @@ Click **Settings** on a profile. The bar at the top always stays visible:
 
 - Change anything you like. Changed settings are marked with a yellow dot, **Undo changes** lights up, and **Save & apply** turns green.
 - **Save & apply** saves the changes and runs the analysis again with them. For a dashboard profile the window closes, and a notice in the bottom-right corner follows the progress. A report profile stays open, so you can run the report next.
+
+**Layout** *(dashboard profiles)*: the **Settings · Layout** buttons at the top switch to a list of the dashboard's cards. Untick a card to hide it, and use **↑ ↓** (or drag a card by its ⋮⋮ handle) to change the order (the overview always stays on top). **Reset to default** brings back the original order with every card shown. It is saved with **Save & apply** like any setting, applies on every device, and open dashboards pick it up within a minute. A card with nothing to show (for example dnscrypt-proxy when it isn't used) stays hidden even when ticked.
 
 ### PHLS tab
 
@@ -158,13 +169,16 @@ Each profile has its own settings. Dashboard profiles and report profiles show o
 | Setting | Default | What it does |
 |---|---|---|
 | **Days to analyze** | Pi-hole's own setting (91) | How far back the analysis looks. Pi-hole keeps 91 days by default. |
-| **Unbound stats** | auto | **auto**: only when Unbound is installed, running **and** used by Pi-hole. **true**: always. **false**: never. |
+| **Local resolver stats** | auto | Stats of Unbound or dnscrypt-proxy on this machine. **auto**: only when it is installed, running **and** used by Pi-hole. **true**: always. **false**: never. |
 | **Ignore reverse lookups (PTR)** | on | Reverse lookups (IP address → name, mostly for your own devices) are left out of the latency and upstream statistics. They still count in the totals. |
 | **Ignore replies faster than / slower than (ms)** | off | Leave out extremely fast or slow replies, for example to hide the occasional 30-second timeout. Empty = off. |
 
 ### Tiers
 
-The upper limit of each speed tier, in milliseconds, up to 20 tiers. Type them in **any order**: they are sorted when you save. Leave the rest empty. The default tiers are 0.1, 1, 16, 32, 64, 128, 256 and 512 ms.
+Two lists, each with an **Edit…** button that opens its 20 boxes: the upper limit of each speed tier, in milliseconds. Type them in **any order**: they are sorted when you save. Leave the rest empty. **Reset to default** in the window brings back the default list. Press **Done**, then **Save & apply** as usual; the new ranges show from the next run.
+
+- **Global distribution tiers:** the ranges of the Pi-hole (global) latency distribution and the text report. Default: 0.1, 1, 16, 32, 64, 128, 256 and 512 ms.
+- **Upstream distribution tiers:** the ranges of the Pi-hole (upstream) latency distribution. Default: 8, 16, 32, 64, 128, 256, 512 ms and 1 s, the ranges Unbound reports its own lookups in, so the upstream and Unbound distributions can be compared bar by bar. Change them if you don't use Unbound or want finer ranges (e.g. 8, 12, 16 ms). The Upstream servers table's last column counts the replies above the highest tier (> 1 s by default).
 
 ### Median & P95
 
@@ -176,7 +190,7 @@ Turns the median and 95th percentile on or off for each time window: the whole r
 |---|---|---|
 | **Upstream chart** | on | Show the upstream card. |
 | **Upstream median/P95 (whole range)** | on | Median and 95th percentile for the upstream "All Time" view. |
-| **Unbound cache limit (ms)** | 4 | Replies from Unbound on this machine that are faster than this came from Unbound's cache, so they are not counted as upstream lookups. **0** = count everything. See [section 7](#7-upstream-statistics). |
+| **Local cache limit (ms)** | 4 | Replies from Unbound or dnscrypt-proxy on this machine that are faster than this came from its cache, so they are not counted as upstream lookups. **0** = count everything. See [section 7](#7-upstream-statistics). |
 | **Group upstream servers by provider** | off | Count servers of the same public provider (e.g. Cloudflare's 1.1.1.1 and 1.0.0.1) as one. |
 | **History points kept** | 8640 | 8640 points = 30 days at one run every 5 minutes, or a year at one run per hour. |
 
@@ -278,7 +292,7 @@ The upstream card answers: **how fast are the servers Pi-hole asks when it doesn
 
 A query counts when Pi-hole forwarded it to one of its upstream DNS servers (**Settings → DNS** in Pi-hole). These are kept apart:
 
-- **Unbound's cache answers.** When Unbound runs on the same machine, replies from it faster than the *Unbound cache limit* (4 ms by default) came from Unbound's cache, not from the internet. They are not counted as upstream lookups. The card shows how many there were: *"Unbound answered 84% of its replies from its own cache (under 4 ms)"*. Other servers are always counted in full.
+- **Unbound's or dnscrypt-proxy's cache answers.** When Unbound or dnscrypt-proxy (with its cache on) runs on the same machine, replies from it faster than the *Local cache limit* (4 ms by default) came from its cache, not from the internet. They are not counted as upstream lookups. The card shows how many there were: *"Unbound answered 84% of its replies from its own cache (under 4 ms)"*. Other servers are always counted in full.
 - **Conditional forwarding.** Local names and reverse lookups that Pi-hole sends to your router (Pi-hole's *conditional forwarding*) are not upstream lookups. Such servers are left out, and the card lists them: *"Not counted: conditional forwarding to 192.168.1.1#53"*.
 - **Reverse lookups (PTR)** are left out when *Ignore reverse lookups* is on (the default).
 
@@ -286,18 +300,24 @@ A query counts when Pi-hole forwarded it to one of its upstream DNS servers (**S
 
 ### More than one upstream server
 
-- **Server selector:** switch the chart, the average, median and 95th percentile and the upstream history between **all servers** and **one server**.
-- **Comparison table:** each server's share of queries, number of replies, average, median, 95th percentile and replies slower than 1 second. Click a row to select that server.
-- Servers you no longer use still show up for the days they were used.
+- **Server selector** (*Upstream server*, in the upstream card's header): switch the chart, the average, median and 95th percentile and the upstream history between **all servers** and **one server**.
+- **Upstream servers card:** a table with each server's share of queries, number of replies, average, median, 95th percentile and replies slower than 1 second. The first row, **All upstream servers**, has the totals. Click a column name to sort by it (biggest first; again for the other way).
+  - **Click a row** to see that server's history in the chart under the table (the chart's ▬ button folds just the chart).
+  - **Same time range** (ticked by default): the card's 12H … All Time buttons and the upstream distribution's move together. Untick it to give this card its own range.
+  - **Same server as above** (ticked by default): clicking a row also picks that server in the upstream distribution, and the other way round. Untick it to look through the servers here without changing the distribution.
+  - With only one upstream server, the card is just the **Pi-hole upstream (ms)** history chart. The selector only appears when more than one server answered in the selected time range.
+- Servers you no longer use still show up for the time ranges in which they answered.
 - Servers of the same provider are shown separately, because they can perform differently. To combine them, turn on **Group upstream servers by provider**.
 
 ---
 
-## 8. Unbound
+## 8. Unbound and dnscrypt-proxy
 
-When Unbound runs on the same machine **and Pi-hole uses it** as an upstream server, PHLS shows its statistics automatically.
+When Unbound or dnscrypt-proxy runs on the same machine **and Pi-hole uses it** as an upstream server, PHLS shows its statistics automatically. If Pi-hole uses both, both cards are shown, and the overview shows the one that answered more queries.
 
-### What Unbound needs
+### Unbound
+
+#### What Unbound needs
 
 PHLS reads Unbound's statistics with `unbound-control`, which must be enabled. Debian's and Raspberry Pi OS's Unbound package enables it by default. If the Unbound card says *Error*, add this to your Unbound configuration (e.g. `/etc/unbound/unbound.conf.d/pi-hole.conf`):
 
@@ -311,7 +331,7 @@ remote-control:
 
 Then run `sudo systemctl restart unbound`. `extended-statistics: yes` is also needed for some of the numbers, such as the cached-items counts and Unbound's response-time chart.
 
-### What the Unbound card can say
+#### What the Unbound card can say
 
 | Shows | Meaning |
 |---|---|
@@ -319,11 +339,11 @@ Then run `sudo systemctl restart unbound`. `extended-statistics: yes` is also ne
 | **Not installed** | Unbound isn't installed on this machine. |
 | **Not used** | Unbound is installed, but Pi-hole doesn't use it as an upstream server. |
 | **Not running** | Unbound is installed but stopped. |
-| **Off** | The *Unbound stats* setting is false. |
+| **Off** | The *Local resolver stats* setting is false. |
 | **Error** | Unbound didn't answer: see *What Unbound needs* above. |
 | **Not shown** | The profile has Domains set; see [Domains](#domains). |
 
-### Unbound's own counters
+#### Unbound's own counters
 
 Hits, misses and prefetch are Unbound's own totals **since Unbound last started**. They include everything Unbound answered, for example Pi-hole's DNSSEC lookups too, so the hit rate there is usually higher than the "answered from its own cache" figure on the upstream card. Both are correct; they measure different things.
 
@@ -334,6 +354,65 @@ Hits, misses and prefetch are Unbound's own totals **since Unbound last started*
 >     serve-expired-client-timeout: 0
 > ```
 > Then run `sudo systemctl restart unbound`. Your DNS works either way; only the counters are affected.
+
+#### Stale answers, SERVFAIL and health
+
+*New in 5.2.* Under prefetch, the overview shows three more lines, also since Unbound last started:
+
+- **Stale Answers:** answers served from **expired** cache (`serve-expired`). The client gets them instantly and Unbound refreshes the record in the background. A high share is normal with `serve-expired: yes`: it is why Unbound looks so fast to Pi-hole. With `serve-expired-client-timeout: 0` these are part of the hits, so *hits minus stale* are the fresh hits. The **cache hit rate** chart draws them per run as a second series, **Stale**.
+- **SERVFAIL:** answers Unbound couldn't get: upstream down or timing out, or a DNSSEC failure. Amber from 1%, red from 5%. Next to it: NXDOMAIN (name doesn't exist) and REFUSED counts.
+- **Health:** *OK* in green, or what went wrong: queries **dropped** (request list full, overwritten, or waited too long) and **DNSSEC failed** (bogus answers). Amber when under 1% of answers, red from 1%. The grey hint shows the most queries waiting at once and how many answers were DNSSEC-signed. Hover (or tap, on a phone) for every counter, including unexpected replies (late replies, or spoofing attempts if the number keeps rising).
+
+SERVFAIL, NXDOMAIN, REFUSED and the DNSSEC counts need `extended-statistics: yes`; without it those lines are left out.
+
+### dnscrypt-proxy
+
+*New in 5.1.* PHLS reads dnscrypt-proxy's statistics from its **monitoring UI**, which needs **dnscrypt-proxy 2.1.10 or newer**. Older versions stop with an error if `dnscrypt-proxy.toml` has a `[monitoring_ui]` section. Debian 13 ships 2.1.8; the [official release](https://github.com/DNSCrypt/dnscrypt-proxy/releases) is newer. It finds `dnscrypt-proxy.toml` from the dnscrypt-proxy service (its `-config` option), or uses `/etc/dnscrypt-proxy/dnscrypt-proxy.toml`. Pi-hole counts as using dnscrypt-proxy when one of its upstream servers is `127.0.0.1#<port>` (or `::1`) and dnscrypt-proxy listens on that port.
+
+#### What dnscrypt-proxy needs
+
+Turn the monitoring UI on in `dnscrypt-proxy.toml`:
+
+```
+[monitoring_ui]
+enabled = true
+listen_address = '127.0.0.1:8081'
+username = 'admin'
+password = 'choose-a-password'
+```
+
+Then run `sudo systemctl restart dnscrypt-proxy`. Any address and port work, and so do a username and password: PHLS reads them from the file, so the file must be readable by root (it is by default). An empty `username` turns the login off.
+
+> ⚠️ **Port 8081 already taken?** PHLS's own web server, or something else on the machine, may already use it. Pick another port in `listen_address`, e.g. `127.0.0.1:8082`.
+
+#### What you get
+
+- **Overview:** dnscrypt-proxy's queries, average response, cache hits / misses and uptime. Then its resolvers as **Healthy / Passive / Bad** (Passive = idle, warming or stale; Bad = degraded or failing), the **fastest healthy resolver**, and 4 boxes:
+  - **Weighted avg:** the average response of the healthy resolvers, weighted by their recent queries, so it lands close to what Pi-hole actually gets.
+  - **Fastest** and **Slowest healthy:** the spread of the pool (the resolver's name is in the tooltip).
+  - **Degraded / Failing:** how many resolvers are under 97% success, red when there are any.
+
+  Its cache size is in the footer. If dnscrypt-proxy blocks queries with its own blocklists, a *Blocked* line shows how many.
+- **dnscrypt-proxy card:** average response time, queries per second, cache hit rate, uptime, and a table of its resolvers (protocol, average, success rate, status, recent queries, failures). Resolvers that were never used are hidden behind a *Show* link.
+- **History charts:** dnscrypt-proxy's average response in each run, and its cache hit rate in each run (0–100%, only when its cache is on).
+- **Upstream card:** the server shows as `127.0.0.1#5053 (dnscrypt-proxy)`. With its cache on, its cache answers are kept apart like Unbound's, using the *Local cache limit*.
+
+dnscrypt-proxy's numbers are its own totals **since it last started**, as with Unbound. That includes the resolver averages and the boxes made from them. The history chart is different: PHLS works out the average of just the queries answered since the previous run.
+
+The resolver statuses are dnscrypt-proxy's own: **healthy** (97%+ of its queries succeed), **degraded** (90–97%), **failing** (under 90%), **stale** (used, but not in the last 5 minutes), **warming** and **idle** (no recent queries; dnscrypt-proxy resets a resolver's recent count when it gives it a new chance). A resolver's *recent queries* can be 0 while it still has an average from earlier. Reports (e.g. `sudo /opt/phls/pihole_stats.sh`) show the same numbers: in the right-hand column when there is no Unbound, otherwise in a section of their own.
+
+#### What the dnscrypt-proxy card can say
+
+| Shows | Meaning |
+|---|---|
+| numbers | All good. |
+| **Not running** | Pi-hole uses dnscrypt-proxy, but it is stopped. `sudo journalctl -u dnscrypt-proxy` shows why. |
+| **Too old** | dnscrypt-proxy is older than 2.1.10, which has no monitoring UI. |
+| **Monitoring off** | `[monitoring_ui]` is off: see *What dnscrypt-proxy needs*. |
+| **Login refused** | The monitoring UI refused the username / password in the file. |
+| **Error** | The monitoring UI didn't answer. Check that dnscrypt-proxy is running and its `listen_address`. |
+
+Like Unbound's, dnscrypt-proxy's stats are left out when the *Local resolver stats* setting is false, and on profiles with Domains set.
 
 ---
 
@@ -365,11 +444,11 @@ Starts **all** statistics from zero, the same as wiping Pi-hole's data by hand. 
 
 **Once a day**, the Pi checks GitHub for a new release. When one is out:
 
-- the **⚙ Manage** button shows a yellow badge, e.g. `⬆ 5.0.1`;
-- the footer shows **(NEW 5.0.1)** next to the version;
+- the **⚙ Manage** button shows a yellow badge, e.g. `⬆ 5.2.1`;
+- the footer shows **(NEW 5.2.1)** next to the version;
 - `phls status` says *Update available*.
 
-**To update:** **⚙ Manage → PHLS → Update to 5.0.1** and enter your Pi-hole password. The Pi downloads the release, **checks its checksum**, and installs it. Your settings, profiles and history are kept. The dashboard is unavailable for a few seconds and reloads when it's done.
+**To update:** **⚙ Manage → PHLS → Update to 5.2.1** and enter your Pi-hole password. The Pi downloads the release, **checks its checksum**, and installs it. Your settings, profiles and history are kept. The dashboard is unavailable for a few seconds and reloads when it's done.
 
 From the command line: `sudo phls update`.
 
@@ -460,7 +539,7 @@ All of them are exact values, not estimates.
 - Pi-hole doesn't use it. In Pi-hole → *Settings → DNS*, the custom upstream must be Unbound's address on this machine, e.g. `127.0.0.1#5335`.
 
 **Unbound hits and prefetch stay at 0.**
-- See the ⚠️ note about `serve-expired-client-timeout` in [section 8](#8-unbound).
+- See the ⚠️ note about `serve-expired-client-timeout` in [section 8](#8-unbound-and-dnscrypt-proxy).
 
 **A domain profile shows 0 queries.**
 - Check the [Domains](#domains) forms. `youtube` (a word) matches every domain containing it, but `=youtube` (exact) matches only a domain literally named "youtube", which doesn't exist.

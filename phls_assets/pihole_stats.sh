@@ -22,8 +22,9 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 
-VERSION="v5.1.0"
+VERSION="v5.0.0"
 UPSTREAM_DIST_MIN_CUTOFF="4"  # Minimum latency (ms) for the Upstream Graph
+UPSTREAM_TIERS=""             # Upstream distribution tiers (ms, comma-separated); empty = the Unbound ranges
 UPDATE_MSG=""
 
 # --- 0. CRITICAL LOCALE FIX ---
@@ -86,7 +87,7 @@ check_lock() {
 # --- SAFE CONFIG LOADER ---
 # Config files are parsed, never executed: only known KEY="value" lines are accepted.
 # (They used to be 'source'd as root, which let anyone able to edit them run code as root.)
-CONFIG_KEYS=" DBfile ENABLE_UNBOUND MAX_DB_DAYS ENABLE_MATH_ALL_TIME L01 L02 L03 L04 L05 L06 L07 L08 L09 L10 L11 L12 L13 L14 L15 L16 L17 L18 L19 L20 MIN_LATENCY_CUTOFF MAX_LATENCY_CUTOFF DASH_DIR MAX_HISTORY_ENTRIES ENABLE_MATH_12H ENABLE_MATH_24H ENABLE_MATH_7D ENABLE_MATH_30D ENABLE_UPSTREAM_DIST ENABLE_UPSTREAM_MATH_ALL_TIME LAYOUT SAVE_DIR_TXT SAVE_DIR_JSON TXT_NAME JSON_NAME MAX_LOG_AGE CONFIG_ARGS DEFAULT_FROM DEFAULT_TO ENABLE_MANUAL_REFINEMENT UPSTREAM_DIST_MIN_CUTOFF ENABLE_CACHE EXCLUDE_PTR UPSTREAM_BY_PROVIDER "
+CONFIG_KEYS=" DBfile ENABLE_UNBOUND MAX_DB_DAYS ENABLE_MATH_ALL_TIME L01 L02 L03 L04 L05 L06 L07 L08 L09 L10 L11 L12 L13 L14 L15 L16 L17 L18 L19 L20 MIN_LATENCY_CUTOFF MAX_LATENCY_CUTOFF DASH_DIR MAX_HISTORY_ENTRIES ENABLE_MATH_12H ENABLE_MATH_24H ENABLE_MATH_7D ENABLE_MATH_30D ENABLE_UPSTREAM_DIST ENABLE_UPSTREAM_MATH_ALL_TIME LAYOUT SAVE_DIR_TXT SAVE_DIR_JSON TXT_NAME JSON_NAME MAX_LOG_AGE CONFIG_ARGS DEFAULT_FROM DEFAULT_TO ENABLE_MANUAL_REFINEMENT UPSTREAM_DIST_MIN_CUTOFF ENABLE_CACHE EXCLUDE_PTR UPSTREAM_BY_PROVIDER UPSTREAM_TIERS "
 load_config() {
     local file="$1" line key val
     [ -r "$file" ] || return 1
@@ -241,6 +242,90 @@ unbound_used() {
     done < <(toml_dns_list upstreams)
     return 1
 }
+# --- dnscrypt-proxy: the other common local resolver next to Pi-hole ---
+# Its config file is found through its service (-config <file>, relative to WorkingDirectory),
+# else the usual place. PHLS_DNSCRYPT_TOML overrides it (tests).
+dc_conf() {
+    if [ -n "$PHLS_DNSCRYPT_TOML" ]; then [ -r "$PHLS_DNSCRYPT_TOML" ] && printf '%s' "$PHLS_DNSCRYPT_TOML"; return 0; fi
+    local p wd
+    p=$(systemctl show -p ExecStart dnscrypt-proxy.service 2>/dev/null | tr -d "\"'" | grep -o -- '-\{1,2\}config[= ][^ ;]*' | head -n 1 | sed 's/^-*config[= ]//')
+    if [ -n "$p" ] && [ "${p#/}" = "$p" ]; then
+        wd=$(systemctl show -p WorkingDirectory --value dnscrypt-proxy.service 2>/dev/null); p="${wd:-/}/$p"
+    fi
+    [ -n "$p" ] || p=/etc/dnscrypt-proxy/dnscrypt-proxy.toml
+    [ -r "$p" ] && printf '%s' "$p"
+    return 0
+}
+# dc_version -> "2.1.21" (empty if unknown)
+dc_version() {
+    local b
+    b="${PHLS_DNSCRYPT_BIN:-}"
+    [ -n "$b" ] || b=$(systemctl show -p ExecStart dnscrypt-proxy.service 2>/dev/null | grep -o 'path=[^ ;]*' | head -n 1 | cut -d= -f2)
+    [ -n "$b" ] && [ -x "$b" ] || b=$(command -v dnscrypt-proxy 2>/dev/null)
+    [ -n "$b" ] || for b in /usr/sbin/dnscrypt-proxy /usr/bin/dnscrypt-proxy /opt/dnscrypt-proxy/dnscrypt-proxy ""; do [ -x "$b" ] && break; done
+    [ -n "$b" ] || return 0
+    timeout 3 "$b" -version 2>/dev/null | grep -o '[0-9]\+\.[0-9]\+\.[0-9]\+' | head -n 1
+}
+# dc_old_version -> the version if it is older than 2.1.10 (no monitoring UI; it stops on a [monitoring_ui] section)
+dc_old_version() {
+    local v; v=$(dc_version)
+    [ -n "$v" ] && [ "$(printf '%s\n2.1.10\n' "$v" | sort -V | head -n 1)" != 2.1.10 ] && printf '%s' "$v"
+    return 0
+}
+dc_installed() {
+    [ -n "$PHLS_DNSCRYPT_TOML" ] || command -v dnscrypt-proxy >/dev/null 2>&1 || [ -x /usr/sbin/dnscrypt-proxy ] || [ -x /opt/dnscrypt-proxy/dnscrypt-proxy ] \
+        || systemctl cat dnscrypt-proxy.service >/dev/null 2>&1
+}
+# dc_read <config> -> "key<TAB>value" lines: ports, cache, mon_enabled, mon_addr, mon_user, mon_pass
+dc_read() {
+    awk '
+        function val(x,   q, e) {
+            sub(/^[^=]*=[[:space:]]*/, "", x); q = substr(x, 1, 1)
+            if (q == "\"" || q == "\047") { x = substr(x, 2); e = index(x, q); return (e ? substr(x, 1, e - 1) : x) }
+            sub(/[[:space:]]*#.*$/, "", x); sub(/[[:space:]]+$/, "", x); return x
+        }
+        function ports(x,   m) {   # every quoted "address:port" -> its port
+            while (match(x, /["\047][^"\047]*:[0-9]+["\047]/)) {
+                m = substr(x, RSTART + 1, RLENGTH - 2); sub(/.*:/, "", m); P = P " " m; x = substr(x, RSTART + RLENGTH)
+            }
+        }
+        inarr { ports($0); if ($0 ~ /\]/) inarr = 0; next }
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*\[[^]]*\][[:space:]]*(#.*)?$/ { sec = $0; sub(/#.*/, "", sec); gsub(/[][[:space:]]/, "", sec); next }
+        sec == "" && /^[[:space:]]*listen_addresses[[:space:]]*=/ { x = $0; sub(/^[^=]*=/, "", x); ports(x); if (x !~ /\]/) inarr = 1; next }
+        sec == "" && /^[[:space:]]*cache[[:space:]]*=/ { print "cache\t" val($0); next }
+        sec == "monitoring_ui" && /^[[:space:]]*enabled[[:space:]]*=/ { print "mon_enabled\t" val($0); next }
+        sec == "monitoring_ui" && /^[[:space:]]*listen_address[[:space:]]*=/ { print "mon_addr\t" val($0); next }
+        sec == "monitoring_ui" && /^[[:space:]]*username[[:space:]]*=/ { print "mon_user\t" val($0); next }
+        sec == "monitoring_ui" && /^[[:space:]]*password[[:space:]]*=/ { print "mon_pass\t" val($0); next }
+        END { print "ports\t" P }
+    ' "$1" 2>/dev/null
+}
+# " 5053 " ports dnscrypt-proxy answers DNS on (config + systemd socket activation, e.g. Debian's 127.0.2.1:53)
+dc_ports() {
+    local f k v p=" "
+    f=$(dc_conf)
+    [ -n "$f" ] && while IFS=$'\t' read -r k v; do [ "$k" = ports ] && p+="$v "; done < <(dc_read "$f")
+    [ -n "$PHLS_DNSCRYPT_TOML" ] || p+="$(systemctl show -p Listen --value dnscrypt-proxy.socket 2>/dev/null | grep -o ':[0-9]\+ ' | tr -d ': ' | tr '\n' ' ')"
+    p=$(printf '%s\n' $p | grep -x '[0-9]\+' | sort -un | tr '\n' ' ')
+    printf ' %s' "$p"; [ -n "$p" ] || printf ' '
+
+}
+dc_cache_on() {   # dnscrypt-proxy caches answers unless "cache = false"
+    local f k v; f=$(dc_conf); [ -n "$f" ] || return 0
+    while IFS=$'\t' read -r k v; do [ "$k" = cache ] && [ "$v" = false ] && return 1; done < <(dc_read "$f")
+    return 0
+}
+dc_used() {
+    [ -r "$PHLS_PIHOLE_TOML" ] || return 1
+    local ports u n; ports=$(dc_ports); [[ "$ports" =~ [0-9] ]] || return 1
+    while IFS= read -r u; do
+        [ -n "$u" ] || continue; n=$(norm_fwd "$u")
+        is_loopback "$n" && [[ "$ports" == *" ${n##*#} "* ]] && return 0
+    done < <(toml_dns_list upstreams)
+    return 1
+}
+
 # Public DNS provider of a server address ("1.1.1.1#53" -> Cloudflare), empty if not a known one
 dns_provider() {
     local h="${1%#*}"; h="${h,,}"
@@ -263,7 +348,7 @@ is_loopback() { local h="${1%#*}"; [[ "$h" == 127.* || "$h" == "::1" || "$h" == 
 #   class 0 = upstream, 1 = Unbound on this machine, 2 = not an upstream (conditional forwarding target),
 #   p = which upstream (1..14, 15 = other). Code 7 (p 1, class 3) = unknown: the cutoff applies, as before v5.
 discover_upstreams() {
-    local db="$1" mode="$2" l id name nn c
+    local db="$1" mode="$2" l id name nn c lb
     NP=1; FC_CASE="7"; UPS_JSON="[]"; UPS_EXCL="[]"; UNB_P=" "; HAS_FWD=false; PNAMES=""
     [ "$(printf '.timeout 30000\nSELECT COUNT(*) FROM sqlite_master WHERE type = %s AND name IN (%s, %s);\n' "'table'" "'query_storage'" "'forward_by_id'" | sqlite3 "$db" 2>/dev/null)" = "2" ] || return 0
     local fw=(); mapfile -t fw < <(printf '.timeout 30000\nSELECT id, forward FROM forward_by_id ORDER BY id;\n' | sqlite3 "$db" 2>/dev/null)
@@ -272,18 +357,21 @@ discover_upstreams() {
     while IFS= read -r x; do [ -n "$x" ] && ups+=("$(norm_fwd "$x")"); done < <(toml_dns_list upstreams)
     while IFS= read -r x; do x=$(cut -d, -f3 <<< "$x"); [ -n "$x" ] && revs+=("$(norm_fwd "$x")"); done < <(toml_dns_list revServers)
     # Unbound: installed, and the port(s) it listens on (Pi-hole's guide uses 5335)
-    local ub=false uports=" "
+    local ub=false uports=" " dc=false dports=" " dcache=false
     if unbound_installed; then ub=true; uports=$(unbound_ports); fi
+    if dc_installed; then dports=$(dc_ports); [[ "$dports" =~ [0-9] ]] && dc=true; dc_cache_on && dcache=true; fi
     in_list() { local a="$1" b; shift; for b in "$@"; do [ "$a" = "$b" ] && return 0; done; return 1; }
     # classify every forward destination
-    local ids=() names=() cls=() conf=()
+    local ids=() names=() cls=() conf=() labs=()
     for l in "${fw[@]}"; do
         id="${l%%|*}"; name="${l#*|}"; [[ "$id" =~ ^[0-9]+$ ]] || continue
         [[ "$name" == *[\"\'\\]* ]] && continue
-        nn=$(norm_fwd "$name"); c=0
+        nn=$(norm_fwd "$name"); c=0; lb=""
         if [ ${#revs[@]} -gt 0 ] && in_list "$nn" "${revs[@]}" && ! { [ ${#ups[@]} -gt 0 ] && in_list "$nn" "${ups[@]}"; }; then c=2
-        elif [ "$ub" = true ] && is_loopback "$nn" && { [ "$uports" = " any " ] || [[ "$uports" == *" ${nn##*#} "* ]]; }; then c=1; fi
-        ids+=("$id"); names+=("$name"); cls+=("$c")
+        elif [ "$dc" = true ] && is_loopback "$nn" && [[ "$dports" == *" ${nn##*#} "* ]]; then
+            lb="dnscrypt-proxy"; [ "$dcache" = true ] && c=1   # its cache answers are kept apart only if it caches
+        elif [ "$ub" = true ] && is_loopback "$nn" && { [ "$uports" = " any " ] || [[ "$uports" == *" ${nn##*#} "* ]]; }; then c=1; lb="Unbound"; fi
+        ids+=("$id"); names+=("$name"); cls+=("$c"); labs+=("$lb")
         if [ ${#ups[@]} -gt 0 ] && in_list "$nn" "${ups[@]}"; then conf+=(1); else conf+=(0); fi
     done
     # group of each server: the server itself, or its provider when UPSTREAM_BY_PROVIDER is on
@@ -315,12 +403,14 @@ discover_upstreams() {
     # one entry per upstream (group): name, member servers
     for g in "${gorder[@]}"; do
         [ "${GP[$g]}" -le 14 ] || continue
-        local mem="" unb=false cf=false
+        local mem="" unb=false cf=false loc=""
         for i in "${!ids[@]}"; do
             [ "${cls[$i]}" != 2 ] && [ "${G[$i]}" = "$g" ] || continue
             mem+="${mem:+,}\"${names[$i]}\""; [ "${cls[$i]}" = 1 ] && unb=true; [ "${conf[$i]}" = 1 ] && cf=true
+            [ -n "${labs[$i]}" ] && loc="${labs[$i]}"
         done
-        js+="${js:+,}{\"p\":${GP[$g]},\"name\":\"$g\",\"members\":[$mem],\"unbound\":$unb,\"configured\":$cf}"
+        # "unbound": a local caching resolver whose fast (cache) answers are kept apart; "local": which one
+        js+="${js:+,}{\"p\":${GP[$g]},\"name\":\"$g\",\"members\":[$mem],\"unbound\":$unb,\"local\":\"$loc\",\"configured\":$cf}"
         PNAMES+="${GP[$g]}=$g"$'\t'
     done
     [ "$NP" -gt 14 ] && { js+=",{\"p\":15,\"name\":\"other\",\"members\":[],\"unbound\":false,\"configured\":false}"; PNAMES+="15=other"$'\t'; }
@@ -631,7 +721,7 @@ show_help() {
     echo "  -clear             : Clear dashboard history (and cache) for selected profile"
     echo ""
     echo "--- EXTRAS ---"
-    echo "  -unb, -no-unb      : Force Enable/Disable Unbound stats"
+    echo "  -unb, -no-unb      : Force Enable/Disable Unbound / dnscrypt-proxy stats"
     echo "  -ucc               : Include Unbound Cache Count (msg/rrset)"
     echo "  -snap              : (Deprecated, no effect) Data is always read once into RAM"
     echo "  -hor, -ver         : Force Horizontal or Vertical layout"
@@ -967,6 +1057,7 @@ collect_unbound_async() {
     # Single awk pass: counters, histogram buckets (>2ms only) and estimated stats
     printf '%s\n' "$raw_stats" | awk -F'=' -v lm="$u_lim_msg" -v lr="$u_lim_rr" '
         function v(k) { return (k in s) ? s[k] : 0 }
+        function h(k) { return (k in s) ? s[k] + 0 : "null" }
         { s[$1] = $2 }
         /^histogram\./ { has_h = 1
             if ($1 ~ /^histogram\.000000\.(002048|004096)\.to/) b[1] += $2
@@ -986,6 +1077,13 @@ collect_unbound_async() {
             printf "U_MEM_MSG=\"%s\"; U_MEM_RR=\"%s\"; U_LIM_MSG=\"%s\"; U_LIM_RR=\"%s\"\n", v("mem.cache.message"), v("mem.cache.rrset"), lm, lr
             printf "UCC_MSG=\"%s\"; UCC_RR=\"%s\"\n", v("msg.cache.count"), v("rrset.cache.count")
             for (i = 1; i <= 9; i++) { b[i] += 0; printf "H_B%d=\"%.0f\"; ", i, b[i] } ; printf "\n"
+            # exact average of its lookups (ms), how many, and its uptime: lets history work out each run on its own
+            printf "U_REC_AVG=\"%.4f\"; U_REC_N=\"%.0f\"; U_UP=\"%.0f\"\n", v("total.recursion.time.avg") * 1000, v("total.num.recursivereplies"), v("time.up")
+            # answers served from expired cache (serve-expired), answer codes, DNSSEC, and signs of trouble
+            printf "U_EXP=\"%s\"\n", h("total.num.expired")
+            printf "U_RC_NOERR=\"%s\"; U_RC_NXD=\"%s\"; U_RC_SF=\"%s\"; U_RC_REF=\"%s\"; U_RC_NODATA=\"%s\"\n", h("num.answer.rcode.NOERROR"), h("num.answer.rcode.NXDOMAIN"), h("num.answer.rcode.SERVFAIL"), h("num.answer.rcode.REFUSED"), h("num.answer.rcode.nodata")
+            printf "U_SECURE=\"%s\"; U_BOGUS=\"%s\"\n", h("num.answer.secure"), h("num.answer.bogus")
+            printf "U_RLMAX=\"%s\"; U_RLEXC=\"%s\"; U_RLOVW=\"%s\"; U_TOUT=\"%s\"; U_DISC=\"%s\"; U_UNW=\"%s\"\n", h("total.requestlist.max"), h("total.requestlist.exceeded"), h("total.requestlist.overwritten"), h("total.num.queries_timed_out"), h("total.num.queries_discard_timeout"), h("unwanted.replies")
 
             # Estimated stats based ONLY on valid >2ms buckets (logarithmic interpolation)
             bounds[1]=2; widths[1]=6; bounds[2]=8; widths[2]=8; bounds[3]=16; widths[3]=16
@@ -1014,6 +1112,144 @@ collect_unbound_async() {
         }' > "$TMP_OUT"
 }
 
+# Worker: dnscrypt-proxy (runs in background like Unbound's). Reads its monitoring API (/api/metrics).
+# state: not_installed | disabled | not_running | not_used | monitor_off | auth_failed | error | active | filtered
+collect_dnscrypt_async() {
+    local out="$WORK_DIR/dnscrypt.vars" res="$WORK_DIR/dnscrypt.res" state="not_installed"
+    printf 'DC_STATE="%s"\n' "$state" > "$out"
+    dc_installed || return 0
+    if [ -n "$SQL_DOMAIN_CLAUSE" ]; then state="filtered"
+    elif [ "$SHOW_UNBOUND" = "no" ] || { [ "$SHOW_UNBOUND" = "default" ] && [ "$ENABLE_UNBOUND" = "false" ]; }; then state="disabled"
+    elif [ -n "${DC_OLD_VER:=$(dc_old_version)}" ]; then state="too_old"
+    elif [ -z "$PHLS_DNSCRYPT_TOML" ] && ! systemctl is-active --quiet dnscrypt-proxy 2>/dev/null && ! pgrep -x dnscrypt-proxy >/dev/null; then
+        # stopped: worth saying only if Pi-hole uses it (or stats are forced on)
+        if [ "$SHOW_UNBOUND" = "default" ] && [ "$ENABLE_UNBOUND" = "auto" ] && ! dc_used; then state="not_used"; else state="not_running"; fi
+    elif [ "$SHOW_UNBOUND" = "default" ] && [ "$ENABLE_UNBOUND" = "auto" ] && ! dc_used; then state="not_used"
+    else state="active"; fi
+    if [ "$state" = too_old ]; then printf 'DC_STATE="too_old"; DC_VER="%s"\n' "$DC_OLD_VER" > "$out"; return 0; fi
+    if [ "$state" != active ]; then printf 'DC_STATE="%s"\n' "$state" > "$out"; return 0; fi
+
+    local f k v en="" addr="" user="" pass=""
+    f=$(dc_conf)
+    [ -n "$f" ] && while IFS=$'\t' read -r k v; do
+        case "$k" in mon_enabled) en="$v" ;; mon_addr) addr="$v" ;; mon_user) user="$v" ;; mon_pass) pass="$v" ;; esac
+    done < <(dc_read "$f")
+    if [ "$en" != true ] || [ -z "$addr" ]; then printf 'DC_STATE="monitor_off"\n' > "$out"; return 0; fi
+    # 0.0.0.0:8081 / :8081 / [::]:8081 -> ask on this machine
+    local host="${addr%:*}" port="${addr##*:}"
+    case "$host" in ""|0.0.0.0|"*") host=127.0.0.1 ;; "[::]") host="[::1]" ;; esac
+    [[ "$port" =~ ^[0-9]+$ ]] || { printf 'DC_STATE="monitor_off"\n' > "$out"; return 0; }
+    local body="$WORK_DIR/dnscrypt.json" code auth=()
+    [ -n "$user" ] && auth=(-u "$user:$pass")
+    code=$(curl -s -o "$body" -w '%{http_code}' --connect-timeout 3 --max-time 8 "${auth[@]}" "http://$host:$port/api/metrics" 2>/dev/null)
+    case "$code" in
+        200) ;;
+        401|403) printf 'DC_STATE="auth_failed"\n' > "$out"; return 0 ;;
+        *) printf 'DC_STATE="error"\n' > "$out"; return 0 ;;
+    esac
+    # JSON -> "path<TAB>value" (top domains and the query log are skipped: not needed, and private)
+    awk 'BEGIN { RS = "\001" }
+        function ws() { while (i <= n && index(" \t\r\n", substr(s, i, 1))) i++ }
+        function str(   o, c) {
+            i++; o = ""
+            while (i <= n) {
+                c = substr(s, i, 1)
+                if (c == "\\") { o = o substr(s, i + 1, 1); i += 2; continue }
+                if (c == "\"") { i++; return o }
+                o = o c; i++
+            }
+            return o
+        }
+        function emit(p, x) { if (p !~ /^(top_domains|recent_queries)/) print p "\t" x }
+        function val(p,   c, k, idx, st) {
+            ws(); if (i > n) return
+            c = substr(s, i, 1)
+            if (c == "{") {
+                i++; ws(); if (substr(s, i, 1) == "}") { i++; return }
+                while (i <= n) {
+                    ws(); if (substr(s, i, 1) != "\"") return
+                    k = str(); ws(); i++
+                    val(p == "" ? k : p "." k); ws()
+                    c = substr(s, i, 1); i++; if (c != ",") return
+                }
+                return
+            }
+            if (c == "[") {
+                i++; idx = 0; ws(); if (substr(s, i, 1) == "]") { i++; return }
+                while (i <= n) {
+                    val(p "." idx); idx++; ws()
+                    c = substr(s, i, 1); i++; if (c != ",") return
+                }
+                return
+            }
+            if (c == "\"") { emit(p, str()); return }
+            st = i; while (i <= n && !index(",}] \t\r\n", substr(s, i, 1))) i++
+            if (i == st) { i++; return }
+            emit(p, substr(s, st, i - st))
+        }
+        { s = $0; n = length(s); i = 1; val("") }' "$body" 2>/dev/null | awk -F'\t' -v res="$res" '
+        function num(x) { return (x ~ /^-?[0-9.eE+]+$/) ? x + 0 : 0 }
+        function clean(x) { gsub(/[^A-Za-z0-9._:@\/ -]/, "", x); return substr(x, 1, 64) }
+        { v[$1] = $2 }
+        END {
+            if (!("total_queries" in v)) { print "DC_STATE=\"error\""; exit }
+            h = num(v["cache_hits"]); m = num(v["cache_misses"])
+            ce = (v["cache_stats.enabled"] == "false") ? "false" : "true"
+            printf "DC_STATE=\"active\"; DC_TOTAL=\"%.0f\"; DC_QPS=\"%.2f\"; DC_UPTIME=\"%.0f\"; DC_AVG=\"%.2f\"\n", num(v["total_queries"]), num(v["queries_per_second"]), num(v["uptime_seconds"]), num(v["avg_response_time"])
+            printf "DC_BLOCKED=\"%.0f\"; DC_AVGRAW=\"%.6f\"\n", num(v["blocked_queries"]), num(v["avg_response_time"])
+            printf "DC_HITS=\"%.0f\"; DC_MISS=\"%.0f\"; DC_RATIO=\"%.2f\"; DC_CACHE=\"%s\"; DC_ENTRIES=\"%.0f\"; DC_CAP=\"%.0f\"\n", h, m, (h + m > 0 ? h * 100 / (h + m) : 0), ce, num(v["cache_stats.entries"]), (num(v["cache_stats.capacity"]) > 0 ? num(v["cache_stats.capacity"]) : num(v["cache_stats.configured_size"]))
+            js = ""
+            for (k = 0; ("resolver_health." k ".name") in v; k++) {
+                b = "resolver_health." k "."
+                avg = ((b "avg_response_ms") in v) ? sprintf("%.2f", num(v[b "avg_response_ms"])) : "null"
+                js = js (k ? "," : "") sprintf("{\"name\":\"%s\",\"proto\":\"%s\",\"avg_ms\":%s,\"success\":%.1f,\"status\":\"%s\",\"queries\":%.0f,\"failed\":%.0f}", \
+                    clean(v[b "name"]), clean(v[b "proto"]), avg, num(v[b "success_rate"]) * 100, clean(v[b "status"]), num(v[b "total_queries"]), num(v[b "failed_queries"]))
+                # per status: how many resolvers, and the plain mean of their averages (since start)
+                st = clean(v[b "status"]); gn[st]++
+                if (avg != "null") {
+                    gs[st] += avg + 0; ga[st]++
+                    if (st == "healthy") {
+                        if (fn == "" || avg + 0 < fm) { fn = clean(v[b "name"]); fm = avg + 0 }
+                        if (sn == "" || avg + 0 > sm) { sn = clean(v[b "name"]); sm = avg + 0 }
+                        # weighted by recent queries: close to what Pi-hole actually gets from the pool
+                        q = num(v[b "total_queries"]); wq += q; wsum += q * (avg + 0); hs += avg + 0; hn++
+                    }
+                }
+            }
+            printf "[%s]", js > res
+            split("healthy idle warming stale degraded failing", G, " "); gj = ""
+            for (k = 1; k <= 6; k++) gj = gj (k > 1 ? "," : "") sprintf("\"%s\":{\"n\":%d,\"avg\":%s}", G[k], gn[G[k]] + 0, (ga[G[k]] ? sprintf("%.2f", gs[G[k]] / ga[G[k]]) : "null"))
+            printf "DC_GRP=\047{%s}\047\n", gj
+            printf "DC_FAST_NAME=\"%s\"; DC_FAST_MS=\"%s\"\n", fn, (fn == "" ? "" : sprintf("%.2f", fm))
+            printf "DC_SLOW_NAME=\"%s\"; DC_SLOW_MS=\"%s\"\n", sn, (sn == "" ? "" : sprintf("%.2f", sm))
+            # no recent queries at all (just restarted): fall back to the plain mean of the healthy ones
+            printf "DC_WAVG=\"%s\"\n", (wq > 0 ? sprintf("%.2f", wsum / wq) : (hn ? sprintf("%.2f", hs / hn) : ""))
+        }' > "$out"
+    rm -f "$body"
+    [ -s "$out" ] || printf 'DC_STATE="error"\n' > "$out"
+}
+load_dnscrypt_results() {
+    [ -n "$PID_DC" ] && wait "$PID_DC" 2>/dev/null
+    DC_STATE="not_installed"; DC_TOTAL=0; DC_QPS=0; DC_UPTIME=0; DC_AVG=0; DC_HITS=0; DC_MISS=0; DC_RATIO=0; DC_CACHE=false; DC_ENTRIES=0; DC_CAP=0; DC_RES="[]"; DC_VER=""; DC_BLOCKED=0; DC_AVGRAW=0; DC_GRP="{}"; DC_FAST_NAME=""; DC_FAST_MS=""; DC_SLOW_NAME=""; DC_SLOW_MS=""; DC_WAVG=""
+    if [ -f "$WORK_DIR/dnscrypt.vars" ]; then
+        # only numbers and fixed words, written by collect_dnscrypt_async
+        source "$WORK_DIR/dnscrypt.vars"; rm -f "$WORK_DIR/dnscrypt.vars"
+    fi
+    [ -s "$WORK_DIR/dnscrypt.res" ] && { DC_RES=$(< "$WORK_DIR/dnscrypt.res"); rm -f "$WORK_DIR/dnscrypt.res"; }
+    HAS_DC=false; [ "$DC_STATE" = active ] && HAS_DC=true
+    return 0
+}
+
+# One line on Unbound's health: queries dropped or answered too late, DNSSEC failures, busiest moment
+unbound_health() {
+    local p=()
+    [ "${U_DROPPED:-0}" -gt 0 ] && p+=("$U_DROPPED dropped")
+    [ "$U_BOGUS" != null ] && [ "${U_BOGUS:-0}" -gt 0 ] && p+=("$U_BOGUS DNSSEC failed")
+    local out; [ ${#p[@]} -gt 0 ] && out=$(IFS=,; echo "${p[*]}" | sed 's/,/, /g') || out="OK"
+    [ "$U_RLMAX" != null ] && out="$out, peak $U_RLMAX waiting"
+    echo "$out"
+}
+
 # Loads Unbound results and pre-computes all derived values in a single awk call
 load_unbound_results() {
     [ -n "$PID_UNB" ] && wait "$PID_UNB" 2>/dev/null
@@ -1021,13 +1257,21 @@ load_unbound_results() {
     U_TOTAL=0; U_HITS=0; U_MISS=0; U_PRE=0; U_MEM_MSG=0; U_MEM_RR=0; U_LIM_MSG=0; U_LIM_RR=0
     UCC_MSG=0; UCC_RR=0; H_B1=0; H_B2=0; H_B3=0; H_B4=0; H_B5=0; H_B6=0; H_B7=0; H_B8=0; H_B9=0
     U_AVG="0"; U_MED="0"; U_STD="0.00"; U_P95="0.00"
+    U_EXP=null; U_RC_NOERR=null; U_RC_NXD=null; U_RC_SF=null; U_RC_REF=null; U_RC_NODATA=null; U_SECURE=null; U_BOGUS=null
+    U_RLMAX=null; U_RLEXC=null; U_RLOVW=null; U_TOUT=null; U_DISC=null; U_UNW=null
     if [ -f "$WORK_DIR/unbound.vars" ]; then source "$WORK_DIR/unbound.vars"; rm -f "$WORK_DIR/unbound.vars"; fi
     [ -z "$U_STATE" ] && { [ "$HAS_UNBOUND" = "true" ] && U_STATE="active" || U_STATE="not_installed"; }
     local _k _v
     while IFS='=' read -r _k _v; do [ -n "$_k" ] && printf -v "$_k" '%s' "$_v"; done < <(
         awk -v t="${U_TOTAL:-0}" -v h="${U_HITS:-0}" -v m="${U_MISS:-0}" -v p="${U_PRE:-0}" \
             -v mm="${U_MEM_MSG:-0}" -v lm="${U_LIM_MSG:-0}" -v mr="${U_MEM_RR:-0}" -v lr="${U_LIM_RR:-0}" \
-            -v a="${U_AVG:-0}" -v d="${U_MED:-0}" 'BEGIN {
+            -v a="${U_AVG:-0}" -v d="${U_MED:-0}" -v ex="$U_EXP" -v sf="$U_RC_SF" \
+            -v dr="$U_RLEXC $U_RLOVW $U_TOUT $U_DISC" 'BEGIN {
+            # stale answers and SERVFAIL as a share of all answers; queries dropped or answered too late
+            printf "U_PCT_EXP=%s\n", (ex == "null" ? "null" : sprintf("%.2f", (t > 0 ? ex / t * 100 : 0)))
+            printf "U_PCT_SF=%s\n", (sf == "null" ? "null" : sprintf("%.2f", (t > 0 ? sf / t * 100 : 0)))
+            n = split(dr, x, " "); dsum = 0; for (i = 1; i <= n; i++) if (x[i] != "null") dsum += x[i]
+            printf "U_DROPPED=%d\n", dsum
             printf "U_PCT_HIT=%.2f\nU_PCT_MISS=%.2f\n", (t > 0 ? h / t * 100 : 0), (t > 0 ? m / t * 100 : 0)
             printf "U_PCT_PRE=%.2f\n", (h > 0 ? p / h * 100 : 0)
             printf "U_PCT_MEM_MSG=%.2f\nU_PCT_MEM_RR=%.2f\n", (lm > 0 ? mm / lm * 100 : 0), (lr > 0 ? mr / lr * 100 : 0)
@@ -1112,12 +1356,13 @@ collect_pihole_stats() {
     tier_logic+=("reply_time > $prev_sec"); TIER_LABELS[$idx]="Tier $((idx+1)) (> ${prev_ms}ms)"
     local NT=${#tier_logic[@]}
 
-    local up_logic=() up_prev="0"
-    for sec in 0.008 0.016 0.032 0.064 0.128 0.256 0.512 1; do
-        if [ "$up_prev" == "0" ]; then up_logic+=("reply_time <= $sec"); else up_logic+=("reply_time > $up_prev AND reply_time <= $sec"); fi
-        up_prev="$sec"
-    done
-    up_logic+=("reply_time > 1")
+    # Upstream distribution tiers: UPSTREAM_TIERS (ms), or the Unbound ranges so the two charts line up
+    local up_ms="${UPSTREAM_TIERS:-8,16,32,64,128,256,512,1000}"
+    [[ "$up_ms" =~ ^[0-9.]+(,[0-9.]+)*$ ]] || up_ms="8,16,32,64,128,256,512,1000"
+    UP_EDGES_MS=$(printf '%s\n' ${up_ms//,/ } | awk '$1 > 0 && $1 <= 60000' | sort -n -u | head -n 20 | paste -sd, -)
+    [ -n "$UP_EDGES_MS" ] || UP_EDGES_MS="8,16,32,64,128,256,512,1000"
+    local up_secs=($(printf '%s\n' ${UP_EDGES_MS//,/ } | awk '{ print $1 / 1000 }'))
+    NUT=$(( ${#up_secs[@]} + 1 ))   # number of upstream buckets (the last one = above the highest tier)
 
     local health_logic=("reply_time < 0.032" "reply_time >= 0.032 AND reply_time < 0.128" "reply_time >= 0.128 AND reply_time < 0.512" "reply_time >= 0.512")
 
@@ -1179,8 +1424,8 @@ collect_pihole_stats() {
     done
     TIER_CASE+=" ELSE $((NT - 1)) END"
     HEALTH_CASE="CASE WHEN reply_time < 0.032 THEN 0 WHEN reply_time < 0.128 THEN 1 WHEN reply_time < 0.512 THEN 2 ELSE 3 END"
-    i=0; for sec in 0.008 0.016 0.032 0.064 0.128 0.256 0.512 1; do UP_CASE+=" WHEN reply_time <= $sec THEN $i"; ((i++)); done
-    UP_CASE+=" ELSE 8 END"
+    i=0; for sec in "${up_secs[@]}"; do UP_CASE+=" WHEN reply_time <= $sec THEN $i"; ((i++)); done
+    UP_CASE+=" ELSE $i END"
     # Status sets as bitmasks: ((1 << status) & MASK) != 0 is much cheaper per row than status IN (...)
     local MET_MASK=0 BLK_MASK=0 UP_MASK=0 st
     for st in ${SQL_STATUS_FILTER//[^0-9]/ }; do MET_MASK=$(( MET_MASK | (1 << st) )); done
@@ -1198,12 +1443,12 @@ collect_pihole_stats() {
     local P_EXPR="($FC / 4)"
     # Fine latency bucket for exact percentiles: 1 us steps below 1 ms, 1 ms steps up to 60 s (monotonic in reply_time)
     local FB_EXPR="(CASE WHEN reply_time < 0.001 THEN CAST(reply_time * 1000000 AS INTEGER) WHEN reply_time < 60 THEN 1000 + CAST(reply_time * 1000 AS INTEGER) ELSE 61000 END)"
-    # u = server * 10 + latency bucket (0..8); bucket 9 = answered from Unbound's cache (not counted)
+    # u = server * 32 + latency bucket (0..20); bucket 31 = answered from Unbound's cache (not counted)
     # (the inner query returns fc once per row; these work on it, so the server lookup runs only once)
     local UP_O="(rt IS NOT NULL AND (fc % 4 = 0 OR (fc % 4 IN (1, 3) AND rt >= $up_min_sec)))"
     local UC_O="(rt IS NOT NULL AND fc % 4 = 1 AND rt < $up_min_sec)"
-    local U_ALWAYS="CASE WHEN $UP_O THEN fc / 4 * 10 + ${UP_CASE//reply_time/rt} WHEN $UC_O THEN fc / 4 * 10 + 9 END"
-    local UPX="(CASE WHEN u IS NOT NULL AND u % 10 < 9 THEN u / 10 ELSE 0 END)"   # server of a counted row, 0 = none
+    local U_ALWAYS="CASE WHEN $UP_O THEN fc / 4 * 32 + ${UP_CASE//reply_time/rt} WHEN $UC_O THEN fc / 4 * 32 + 31 END"
+    local UPX="(CASE WHEN u IS NOT NULL AND u % 32 < 31 THEN u / 32 ELSE 0 END)"   # server of a counted row, 0 = none
     local FB_ALWAYS="CASE WHEN m OR $UP_O THEN ${FB_EXPR//reply_time/rt} END"
     local U_COL="NULL" FB_COL="NULL"
     { [ "$DO_UP" = true ] || [ "$DO_REF" = true ]; } && U_COL="$U_ALWAYS"
@@ -1289,9 +1534,10 @@ collect_pihole_stats() {
     local HDR=$'.mode list\n.headers off\n.output /dev/null\nPRAGMA busy_timeout = 30000;\nPRAGMA temp_store = MEMORY;\n.output stdout'
     local AGG_TABLE="CREATE TEMP TABLE agg (k INTEGER PRIMARY KEY, x INTEGER, c INTEGER, t INTEGER, h INTEGER, u INTEGER, fb INTEGER, n INTEGER, s REAL, q REAL);"
     # agg_insert <inner select> <x multiplier>: UPSERT into agg (no sort, a few MB of RAM whatever the DB size)
+    # key = every column packed into one integer; u = server (0..15) * 32 + bucket (0..20, 31 = Unbound cache) < 512
     agg_insert() {
         if [ "$HAVE_UPSERT" = true ]; then
-            echo "INSERT INTO agg SELECT (((((IFNULL(fb, 61001) * $2 + x) * 4 + c) * 32 + IFNULL(t, 31)) * 5 + IFNULL(h, 4)) * 161 + IFNULL(u, 160)), x, c, t, h, u, fb, 1, IFNULL(rt, 0.0), IFNULL(rt * rt, 0.0) FROM ($1) WHERE true"
+            echo "INSERT INTO agg SELECT (((((IFNULL(fb, 61001) * $2 + x) * 4 + c) * 32 + IFNULL(t, 31)) * 5 + IFNULL(h, 4)) * 513 + IFNULL(u, 512)), x, c, t, h, u, fb, 1, IFNULL(rt, 0.0), IFNULL(rt * rt, 0.0) FROM ($1) WHERE true"
             echo " ON CONFLICT(k) DO UPDATE SET n = n + 1, s = s + excluded.s, q = q + excluded.q;"
         else
             echo "INSERT INTO agg (x, c, t, h, u, fb, n, s, q) SELECT x, c, t, h, u, fb, COUNT(*), SUM(rt), SUM(rt * rt) FROM ($1) GROUP BY x, c, t, h, u, fb;"
@@ -1321,7 +1567,7 @@ collect_pihole_stats() {
         local settled_to=$(( (QUERY_END - SETTLE) / DAY ))         # days < this are finished (+2h margin)
         # Fingerprint of everything that changes how a row is counted
         local FP
-        FP=$(printf '%s\n' "phls-cache-3" "$DBfile" "$IS_MET" "$IS_BLK" "$IS_UP" "$IS_UC" "$U_ALWAYS" "$TIER_CASE" "$HEALTH_CASE" "$UP_CASE" "$FB_EXPR" | md5sum | cut -c1-32)
+        FP=$(printf '%s\n' "phls-cache-4" "$DBfile" "$IS_MET" "$IS_BLK" "$IS_UP" "$IS_UC" "$U_ALWAYS" "$TIER_CASE" "$HEALTH_CASE" "$UP_CASE" "$FB_EXPR" | md5sum | cut -c1-32)
         local c_fp="" c_cs="" c_ce="" c_watch="" valid=false reason="new"
         if [ -s "$CACHE_FILE" ]; then
             # Read cache state and re-check sample days against the database (index seeks only)
@@ -1500,7 +1746,7 @@ collect_pihole_stats() {
                 echo "$HDR"
                 if [ "$HAVE_UPSERT" = true ]; then
                     echo "CREATE TEMP TABLE uagg (k INTEGER PRIMARY KEY, x INTEGER, u INTEGER, fb INTEGER, n INTEGER, s REAL, q REAL);"
-                    echo "INSERT INTO uagg SELECT (IFNULL(fb, 61001) * 32 + x) * 10 + u, x, u, fb, 1, rt, rt * rt FROM ($UINNER) WHERE true ON CONFLICT(k) DO UPDATE SET n = n + 1, s = s + excluded.s, q = q + excluded.q;"
+                    echo "INSERT INTO uagg SELECT (IFNULL(fb, 61001) * 32 + x) * 32 + u, x, u, fb, 1, rt, rt * rt FROM ($UINNER) WHERE true ON CONFLICT(k) DO UPDATE SET n = n + 1, s = s + excluded.s, q = q + excluded.q;"
                 else
                     echo "CREATE TEMP TABLE uagg AS SELECT x, u, fb, COUNT(*) AS n, SUM(rt) AS s, SUM(rt * rt) AS q FROM ($UINNER) GROUP BY x, u, fb;"
                 fi
@@ -1697,7 +1943,7 @@ collect_pihole_stats() {
     { for j in "${P1_JOBS[@]}"; do cat "$WORK_DIR/$j.out"; done; cat "$WORK_DIR/p2.out" 2>/dev/null; } | awk -F'|' \
         -v nt="$NT" -v dash="$DASH_MODE" -v math_all="$ENABLE_MATH_ALL_TIME" -v up_math_all="$DO_UP_ALL_MATH" \
         -v ref="$DO_REF" -v hasdom="$has_dom" -v doup="$DO_UP" -v plist="$PLIST" -v unbp="$UNB_P" -v servers="$UPS_JSON" \
-        -v excl="$UPS_EXCL" -v pnames="$PNAMES" -v cutms="${UPSTREAM_DIST_MIN_CUTOFF:-3}" -v upmath="${W_MATH[*]} $DO_UP_ALL_MATH" '
+        -v excl="$UPS_EXCL" -v pnames="$PNAMES" -v cutms="${UPSTREAM_DIST_MIN_CUTOFF:-3}" -v upmath="${W_MATH[*]} $DO_UP_ALL_MATH" -v nut="$NUT" '
         function f0(x) { return sprintf("%.0f", x + 0) }
         function ms(x) { return sprintf("%.2f", ((x == "") ? 0 : x) * 1000) }
         function avg(s, c) { return (c > 0) ? sprintf("%.2f", (s * 1000) / c) : "0.00" }
@@ -1713,20 +1959,20 @@ collect_pihole_stats() {
                 if (c == 2) { an += n; dur += s; sqs += q; tier[t] += n; hl[h] += n }
             }
             if (dash == "true") {
-                # u = server * 10 + bucket; bucket 9 = answered from the Unbound cache (not an upstream lookup)
-                if (u != "") { ub = u % 10; usv = int(u / 10) } else { ub = -1; usv = 0 }
+                # u = server * 32 + bucket; bucket 31 = answered from the Unbound cache (not an upstream lookup)
+                if (u != "") { ub = u % 32; usv = int(u / 32) } else { ub = -1; usv = 0 }
                 for (w = 1; w <= 4; w++) if (isb[mk, w - 1]) {
                     if (c == 2) { wc[w] += n; ws[w] += s; wq[w] += q; wt[w, t] += n; wh[w, h] += n }
                     if (ub >= 0 && hasdom == 0 && doup == "true") {
-                        if (ub == 9) uch[w] += n
+                        if (ub == 31) uch[w] += n
                         else { uc[w] += n; us[w] += s; uq[w] += q; ut[w, ub] += n; pc[usv, w] += n; pS[usv, w] += s; pQ[usv, w] += q; pT[usv, w, ub] += n }
                     }
                 }
-                if (ub >= 0 && ub < 9 && inmain) {
+                if (ub >= 0 && ub < 31 && inmain) {
                     if (hasdom == 0 && doup == "true") { uc[5] += n; us[5] += s; uq[5] += q; ut[5, ub] += n; pc[usv, 5] += n; pS[usv, 5] += s; pQ[usv, 5] += q; pT[usv, 5, ub] += n }
                     if (ref == "true") { rc += n; rs += s; rq += q }
                 }
-                if (ub == 9 && inmain && hasdom == 0 && doup == "true") uch[5] += n
+                if (ub == 31 && inmain && hasdom == 0 && doup == "true") uch[5] += n
             }
         }
         $1 == "UG" {
@@ -1755,7 +2001,7 @@ collect_pihole_stats() {
                     for (i = 0; i < 4; i++) print wv[w] "_STATS[" (4 + i) "]=" f0(wh[w, i])
                 }
                 for (w = 1; w <= 5; w++) {
-                    for (i = 0; i < 9; i++) print "UP_TIERS_" uv[w] "[" i "]=" f0(ut[w, i])
+                    for (i = 0; i < nut; i++) print "UP_TIERS_" uv[w] "[" i "]=" f0(ut[w, i])
                     print "UP_STATS_" uv[w] "[0]=" avg(us[w], uc[w]); print "UP_STATS_" uv[w] "[1]=" sd(us[w], uq[w], uc[w])
                     if (w < 5) { print "UP_STATS_" uv[w] "[2]=" ms(pm["u" wn[w]]); print "UP_STATS_" uv[w] "[3]=" ms(pp["u" wn[w]]) }
                     else if (up_math_all == "true") { print "UP_STATS_ALL[2]=" ms(pm["uall"]); print "UP_STATS_ALL[3]=" ms(pp["uall"]) }
@@ -1782,7 +2028,7 @@ collect_pihole_stats() {
                                 tg = "u" wk[w] "_p" sv; dom = (um[w] == "true")
                                 js = js (w > 1 ? "," : "") "\"" wk[w] "\":{\"count\":" f0(pc[sv, w]) ",\"average\":" avg(pS[sv, w], pc[sv, w]) ",\"stddev\":" sd(pS[sv, w], pQ[sv, w], pc[sv, w]) \
                                     ",\"median\":" (dom ? ms(pm[tg]) : "0.00") ",\"p95\":" (dom ? ms(pp[tg]) : "0.00") ",\"tiers\":["
-                                for (i = 0; i < 9; i++) js = js (i ? "," : "") f0(pT[sv, w, i])
+                                for (i = 0; i < nut; i++) js = js (i ? "," : "") f0(pT[sv, w, i])
                                 js = js "]}"
                             }
                             js = js "}"
@@ -1867,6 +2113,9 @@ print_text_report() {
             R_LINES+=("Cache Hits    : $U_HITS ($U_PCT_HIT%)")
             R_LINES+=("Cache Misses  : $U_MISS ($U_PCT_MISS%)")
             R_LINES+=("Prefetch Jobs : $U_PRE ($U_PCT_PRE% of Hits)")
+            [ "$U_EXP" != null ] && R_LINES+=("Stale Answers : $U_EXP ($U_PCT_EXP%)")
+            [ "$U_RC_SF" != null ] && R_LINES+=("SERVFAIL      : $U_RC_SF ($U_PCT_SF%)")
+            [ "$U_RLMAX$U_TOUT$U_BOGUS" != nullnullnull ] && R_LINES+=("Health        : $(unbound_health)")
             R_LINES+=("----- Cache Memory Usage (Used / Limit) -----")
             R_LINES+=("Msg Cache   : ${U_MB_MSG}MB / ${U_MB_LIM_MSG}MB  ($U_PCT_MEM_MSG%)")
             R_LINES+=("RRset Cache : ${U_MB_RR}MB / ${U_MB_LIM_RR}MB ($U_PCT_MEM_RR%)")
@@ -1899,14 +2148,20 @@ print_text_report() {
         TITLE="Pi-hole Latency Stats $VERSION"; PAD=$(( (100 - ${#TITLE}) / 2 )); printf "%${PAD}s%s\n" "" "$TITLE"
         echo "===================================================================================================="
         DATE_STR="Analysis Date : $CURRENT_DATE"; PAD_DATE=$(( (100 - ${#DATE_STR}) / 2 )); printf "%${PAD_DATE}s%s\n" "" "$DATE_STR"
-        echo "---------------- Pi-hole Performance ----------------||---------- Unbound DNS Performance ----------"
+        local DC_COL=false RH="---------- Unbound DNS Performance ----------" RD="------- Unbound Response Distribution -------"
+        if [ "$HAS_UNBOUND" != true ] && [ "$HAS_DC" = true ]; then
+            DC_COL=true; RH="-------------- dnscrypt-proxy ---------------"; RD="---------------------------------------------"
+            mapfile -t R_LINES < <(dnscrypt_lines short); DR_LINES=()
+        fi
+        echo "---------------- Pi-hole Performance ----------------||$RH"
         MAX=${#L_LINES[@]}; [ ${#R_LINES[@]} -gt $MAX ] && MAX=${#R_LINES[@]}
         for ((i=0; i<MAX; i++)); do printf "%-53s||%s\n" "${L_LINES[$i]}" "${R_LINES[$i]}"; done
         if [ "$SHOW_UNBOUND" != "only" ]; then
-            echo "----------- Pi-hole Latency Distribution ------------||------- Unbound Response Distribution -------"
+            echo "----------- Pi-hole Latency Distribution ------------||$RD"
             MAX_D=${#DL_LINES[@]}; [ ${#DR_LINES[@]} -gt $MAX_D ] && MAX_D=${#DR_LINES[@]}
             for ((i=0; i<MAX_D; i++)); do printf "%-53s||%s\n" "${DL_LINES[$i]}" "${DR_LINES[$i]}"; done
         fi
+        [ "$DC_COL" = true ] || print_dnscrypt_text
         echo "===================================================================================================="
     else
         echo "========================================================"
@@ -1927,8 +2182,68 @@ print_text_report() {
             if [ "$SHOW_UNBOUND" != "only" ]; then echo ""; fi
             echo "--- Unbound Response Time Distribution ---"; for line in "${DR_LINES[@]}"; do echo "$line"; done
         fi
+        print_dnscrypt_text
         echo "========================================================"
     fi
+}
+
+# dnscrypt-proxy section of the text report (its own counters, since it started)
+print_dnscrypt_text() {
+    if [ "$DC_STATE" = too_old ]; then
+        echo "--------------- dnscrypt-proxy ---------------"
+        echo "dnscrypt-proxy $DC_VER is too old for stats (needs 2.1.10 or newer)."
+        return 0
+    fi
+    [ "$HAS_DC" = true ] || return 0
+    echo "--------------- dnscrypt-proxy ---------------"
+    dnscrypt_lines long
+}
+
+# dc_grp <status> <n|avg> -> from DC_GRP
+dc_grp() { [[ "$DC_GRP" =~ \"$1\":\{\"n\":([0-9]+),\"avg\":([0-9.]+|null) ]] || { echo 0; return; }; [ "$2" = n ] && echo "${BASH_REMATCH[1]}" || echo "${BASH_REMATCH[2]}"; }
+
+dnscrypt_lines() {
+    [ "$HAS_DC" = true ] || return 0
+    local rh rp rb fast=""
+    rh=$(dc_grp healthy n); rp=$(( $(dc_grp idle n) + $(dc_grp warming n) + $(dc_grp stale n) )); rb=$(( $(dc_grp degraded n) + $(dc_grp failing n) ))
+    [ -n "$DC_FAST_NAME" ] && fast="$DC_FAST_MS ms ($DC_FAST_NAME)"
+    local up="$(( DC_UPTIME / 3600 ))h $(( DC_UPTIME % 3600 / 60 ))m"
+    if [ "$1" = short ]; then
+        echo "Queries      : $DC_TOTAL ($DC_QPS/s)"
+        echo "Uptime       : $up"
+        echo "Avg Response : $DC_AVG ms"
+        if [ "$DC_CACHE" = true ]; then
+            echo "Cache Hits   : $DC_HITS ($DC_RATIO%)"
+            echo "Cache Misses : $DC_MISS"
+            echo "Cache Size   : $DC_ENTRIES of $DC_CAP entries"
+        else echo "Cache        : off"; fi
+        [ "${DC_BLOCKED:-0}" -gt 0 ] && echo "Blocked      : $DC_BLOCKED (its own blocklists)"
+        echo "Resolvers    : $rh healthy / $rp passive / $rb bad"
+        [ -n "$fast" ] && echo "Fastest      : $fast"
+        [ -n "$DC_WAVG" ] && echo "Weighted avg : $DC_WAVG ms (healthy)"
+        [ -n "$DC_SLOW_NAME" ] && [ "$DC_SLOW_NAME" != "$DC_FAST_NAME" ] && echo "Slowest      : $DC_SLOW_MS ms ($DC_SLOW_NAME)"
+        echo "------------------ Resolvers ----------------"
+    else
+        echo "Queries        : $DC_TOTAL  ($DC_QPS per second, up $up)"
+        echo "Avg Response   : $DC_AVG ms"
+        if [ "$DC_CACHE" = true ]; then echo "Cache          : $DC_HITS hits / $DC_MISS misses ($DC_RATIO%), $DC_ENTRIES of $DC_CAP entries"
+        else echo "Cache          : off"; fi
+        [ "${DC_BLOCKED:-0}" -gt 0 ] && echo "Blocked        : $DC_BLOCKED (dnscrypt-proxy's own blocklists)"
+        echo "Resolvers      : $rh healthy / $rp passive (idle, warming, stale) / $rb bad (degraded, failing)"
+        [ -n "$fast" ] && echo "Fastest        : $fast, healthy"
+        [ -n "$DC_WAVG" ] && echo "Weighted avg   : $DC_WAVG ms (healthy resolvers, weighted by recent queries)"
+        [ -n "$DC_SLOW_NAME" ] && [ "$DC_SLOW_NAME" != "$DC_FAST_NAME" ] && echo "Slowest        : $DC_SLOW_MS ms ($DC_SLOW_NAME), healthy"
+    fi
+    printf '%s\n' "$DC_RES" | awk -v short="$([ "$1" = short ] && echo 1)" 'BEGIN { RS = "},?" }
+        /"name"/ {
+            n = $0; sub(/.*"name":"/, "", n); sub(/".*/, "", n); p = $0; sub(/.*"proto":"/, "", p); sub(/".*/, "", p)
+            a = $0; sub(/.*"avg_ms":/, "", a); sub(/,.*/, "", a); ok = $0; sub(/.*"success":/, "", ok); sub(/,.*/, "", ok)
+            st = $0; sub(/.*"status":"/, "", st); sub(/".*/, "", st); q = $0; sub(/.*"queries":/, "", q); sub(/,.*/, "", q)
+            if (a == "null") { unused++; next }
+            if (short) printf "%s\n   %-8s %8s ms  %s\n", n, p, a, st
+            else printf "  %-28s %-8s %8s ms  %5s%% ok  %-8s %s recent queries\n", n, p, a, ok, st, q
+        }
+        END { if (unused) printf "%s%d never used\n", (short ? "" : "  "), unused }'
 }
 
 print_json_report() {
@@ -1961,6 +2276,7 @@ print_json_report() {
         
         # New Upstream Stats (Simulated Unbound)
         if [ "$ENABLE_UPSTREAM_DIST" = "true" ]; then
+            JSTR="$JSTR, \"up_tier_ms\": [${UP_EDGES_MS}]"   # upper limits of the upstream tiers (the last tier = above the highest)
             add_arr up_tiers_12h UP_TIERS_12H; add_arr up_tiers_24h UP_TIERS_24H; add_arr up_tiers_7d UP_TIERS_7D; add_arr up_tiers_30d UP_TIERS_30D; add_arr up_tiers_all UP_TIERS_ALL
             JSTR="$JSTR, \"up_stats_12h\": {\"average\": ${UP_STATS_12H[0]:-0}, \"stddev\": ${UP_STATS_12H[1]:-0}, \"median\": ${UP_STATS_12H[2]:-0}, \"p95\": ${UP_STATS_12H[3]:-0}}"
             JSTR="$JSTR, \"up_stats_24h\": {\"average\": ${UP_STATS_24H[0]:-0}, \"stddev\": ${UP_STATS_24H[1]:-0}, \"median\": ${UP_STATS_24H[2]:-0}, \"p95\": ${UP_STATS_24H[3]:-0}}"
@@ -1979,10 +2295,19 @@ print_json_report() {
         U_JSON="$U_JSON, \"stats\": {\"avg\": $U_AVG_F, \"med\": $U_MED_F, \"std\": ${U_STD:-0.00}, \"p95\": \"${U_P95:-0.00}\"}"
         # ------------------------
 
+        U_JSON="$U_JSON, \"rec_avg_ms\": ${U_REC_AVG:-0}, \"rec_n\": ${U_REC_N:-0}, \"rec_up\": ${U_UP:-0}"
+        U_JSON="$U_JSON, \"u_expired\": ${U_EXP:-null}"
+        if [ "${U_RC_NOERR:-null}" != null ]; then U_JSON="$U_JSON, \"rcode\": {\"noerror\": $U_RC_NOERR, \"nxdomain\": $U_RC_NXD, \"servfail\": $U_RC_SF, \"refused\": $U_RC_REF, \"nodata\": $U_RC_NODATA}"; else U_JSON="$U_JSON, \"rcode\": null"; fi
+        U_JSON="$U_JSON, \"dnssec\": {\"secure\": ${U_SECURE:-null}, \"bogus\": ${U_BOGUS:-null}}"
+        U_JSON="$U_JSON, \"health\": {\"rl_max\": ${U_RLMAX:-null}, \"exceeded\": ${U_RLEXC:-null}, \"overwritten\": ${U_RLOVW:-null}, \"timed_out\": ${U_TOUT:-null}, \"discard_timeout\": ${U_DISC:-null}, \"unwanted\": ${U_UNW:-null}, \"dropped\": ${U_DROPPED:-0}}"
         if [ "$((H_B1 + H_B2 + H_B3 + H_B4 + H_B5 + H_B6 + H_B7 + H_B8 + H_B9))" -gt 0 ]; then H_JSON=", \"histogram\": {\"b1\": $H_B1, \"b2\": $H_B2, \"b3\": $H_B3, \"b4\": $H_B4, \"b5\": $H_B5, \"b6\": $H_B6, \"b7\": $H_B7, \"b8\": $H_B8, \"b9\": $H_B9 }"; U_JSON="$U_JSON$H_JSON"; fi
         U_JSON="$U_JSON}"; JSTR="$JSTR$U_JSON"
     else JSTR="${JSTR}null"; fi
     
+    JSTR="$JSTR, \"dnscrypt_state\": \"${DC_STATE:-not_installed}\", \"dnscrypt_version\": \"${DC_VER}\", \"dnscrypt\": "
+    if [ "$HAS_DC" = true ]; then
+        JSTR="$JSTR{\"dc_queries\": $DC_TOTAL, \"qps\": $DC_QPS, \"uptime\": $DC_UPTIME, \"dc_avg_ms\": $DC_AVG, \"dc_hits\": $DC_HITS, \"dc_miss\": $DC_MISS, \"ratio\": $DC_RATIO, \"cache_enabled\": $DC_CACHE, \"entries\": $DC_ENTRIES, \"capacity\": $DC_CAP, \"blocked\": ${DC_BLOCKED:-0}, \"dc_avg_raw\": ${DC_AVGRAW:-0}, \"groups\": ${DC_GRP}, \"fastest\": $([ -n "$DC_FAST_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_FAST_NAME" "$DC_FAST_MS" || echo null), \"slowest\": $([ -n "$DC_SLOW_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_SLOW_NAME" "$DC_SLOW_MS" || echo null), \"weighted_avg\": ${DC_WAVG:-null}, \"resolvers\": ${DC_RES:-[]}}"
+    else JSTR="${JSTR}null"; fi
     JSTR="$JSTR}"; echo "$JSTR"
 }
 
@@ -1999,7 +2324,9 @@ fi
 
 phls_mark setup
 collect_unbound_async & PID_UNB=$!
+collect_dnscrypt_async & PID_DC=$!
 collect_pihole_stats
+load_dnscrypt_results
 
 if [ "$SILENT_MODE" = false ] && [ "$SHOW_UNBOUND" != "only" ] && [ -n "$SPINNER_PID" ]; then stop_spinner; fi
 
@@ -2078,6 +2405,68 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
     fi
     printf -v NOW_STR '%(%Y-%m-%d %H:%M:%S)T' -1
     printf -v NEW_ENTRY '{"version":"%s","date":"%s","average":%s,"median":%s,"p95":%s,"stddev":%s,"u_avg":%s,"u_std":%s,"u_med":%s,"u_p95":%s,"messages":%d,"rrsets":%d,"cache_mb_msg":%s,"cache_mb_rr":%s,"diff_hits":%d,"diff_miss":%d}' "$VERSION" "$NOW_STR" "$P_AVG" "$P_MED" "$P_95" "$P_STD" "${UP_STATS_ALL[0]:-0}" "${UP_STATS_ALL[1]:-0}" "${UP_STATS_ALL[2]:-0}" "${UP_STATS_ALL[3]:-0}" "${UCC_MSG:-0}" "${UCC_RR:-0}" "${U_MB_MSG:-0.00}" "${U_MB_RR:-0.00}" "$DIFF_HITS" "$DIFF_MISS"
+    # dnscrypt-proxy: its average response time as it reports it, and cache hits / misses since the last run
+    if [ "$HAS_DC" = true ]; then
+        DC_DH=0; DC_DM=0
+        if [[ "$PREV_SNAP" =~ \"dc_hits\":[[:space:]]*([0-9]+) ]]; then
+            P_DH="${BASH_REMATCH[1]}"
+            [[ "$PREV_SNAP" =~ \"dc_miss\":[[:space:]]*([0-9]+) ]] && P_DM="${BASH_REMATCH[1]}" || P_DM=0
+            DC_DH=$((DC_HITS - P_DH)); DC_DM=$((DC_MISS - P_DM))
+            # counters went down = dnscrypt-proxy restarted: everything since then is new
+            if [ "$DC_DH" -lt 0 ] || [ "$DC_DM" -lt 0 ]; then DC_DH=$DC_HITS; DC_DM=$DC_MISS; fi
+        fi
+        DC_RUN_AVG=$DC_AVG; DC_RUN_N=null   # null = no previous run to compare with: the average since dnscrypt-proxy started
+        if [[ "$PREV_SNAP" =~ \"dc_queries\":[[:space:]]*([0-9]+) ]]; then
+            P_DQ="${BASH_REMATCH[1]}"; P_DA=""; P_DU=0
+            [[ "$PREV_SNAP" =~ \"dc_avg_raw\":[[:space:]]*([0-9.]+) ]] && P_DA="${BASH_REMATCH[1]}"
+            [[ "$PREV_SNAP" =~ \"uptime\":[[:space:]]*([0-9]+) ]] && P_DU="${BASH_REMATCH[1]}"
+            # same dnscrypt-proxy run (uptime went up, count didn't go down): average of the queries in between
+            if [ -n "$P_DA" ] && [ "$DC_UPTIME" -ge "$P_DU" ] && [ "$DC_TOTAL" -ge "$P_DQ" ]; then
+                DC_RUN_AVG=$(awk -v a="$DC_AVGRAW" -v n="$DC_TOTAL" -v pa="$P_DA" -v pn="$P_DQ" 'BEGIN { if (n > pn) printf "%.2f", (a * n - pa * pn) / (n - pn); else print "null" }')
+                DC_RUN_N=$((DC_TOTAL - P_DQ))   # how many queries that average is made of
+            fi
+        fi
+        # dca: dnscrypt-proxy's own average since it started (the figure /api/metrics reports)
+        NEW_ENTRY="${NEW_ENTRY%\}},\"dc_avg\":$DC_RUN_AVG,\"dn\":$DC_RUN_N,\"dca\":$(printf '%.2f' "${DC_AVGRAW:-0}"),\"dc_hits\":$DC_DH,\"dc_miss\":$DC_DM}"
+    fi
+    # Unbound: how much each latency bucket grew since the last run, and the exact average of this run's
+    # lookups. Lets the dashboard show 12h / 24h / 7d / 30d distributions and a per-run history.
+    if [ "$HAS_UNBOUND" = "true" ] && [ -n "$U_REC_N" ]; then
+        U_CUR=("$H_B1" "$H_B2" "$H_B3" "$H_B4" "$H_B5" "$H_B6" "$H_B7" "$H_B8" "$H_B9"); U_DB=(); U_NEW=false
+        P_RN=""; P_RA=""; P_UP=""
+        [[ "$PREV_SNAP" =~ \"rec_n\":[[:space:]]*([0-9]+) ]] && P_RN="${BASH_REMATCH[1]}"
+        [[ "$PREV_SNAP" =~ \"rec_avg_ms\":[[:space:]]*([0-9.]+) ]] && P_RA="${BASH_REMATCH[1]}"
+        [[ "$PREV_SNAP" =~ \"rec_up\":[[:space:]]*([0-9]+) ]] && P_UP="${BASH_REMATCH[1]}"
+        # no earlier numbers, or Unbound restarted (uptime / counters went back): everything so far is new
+        if [ -z "$P_RN" ] || [ -z "$P_RA" ] || [ "${U_UP:-0}" -lt "${P_UP:-0}" ] || [ "$U_REC_N" -lt "$P_RN" ]; then U_NEW=true; fi
+        for i in 1 2 3 4 5 6 7 8 9; do
+            c="${U_CUR[$((i-1))]:-0}"; pb=0
+            [ "$U_NEW" = false ] && [[ "$PREV_SNAP" =~ \"b$i\":[[:space:]]*([0-9]+) ]] && pb="${BASH_REMATCH[1]}"
+            [ "$c" -lt "$pb" ] && U_NEW=true
+            U_DB+=("$((c - pb))")
+        done
+        if [ "$U_NEW" = true ]; then U_DB=("${U_CUR[@]/#/}"); U_RUN_N=$U_REC_N; U_RUN_AVG=$U_REC_AVG
+        else
+            U_RUN_N=$((U_REC_N - P_RN))
+            U_RUN_AVG=$(awk -v a="$U_REC_AVG" -v n="$U_REC_N" -v pa="$P_RA" -v pn="$P_RN" 'BEGIN { if (n > pn) printf "%.2f", (a * n - pa * pn) / (n - pn); else print "null" }')
+        fi
+        [ "$U_RUN_N" -gt 0 ] || U_RUN_AVG=null
+        U_UB=$(IFS=,; echo "${U_DB[*]}")
+        NEW_ENTRY="${NEW_ENTRY%\}},\"ub\":[${U_UB}],\"ua\":${U_RUN_AVG},\"un\":${U_RUN_N},\"uca\":$(printf '%.2f' "${U_REC_AVG:-0}")}"   # uca: Unbound's average since it started
+        # stale answers (serve-expired) and SERVFAIL since the last run; Unbound restarted = all of them are new
+        U_RE=null; U_RSF=null
+        if [ "$U_EXP" != null ]; then
+            U_RE=$U_EXP; pv=""
+            [ "$U_NEW" = false ] && [[ "$PREV_SNAP" =~ \"u_expired\":[[:space:]]*([0-9]+) ]] && pv="${BASH_REMATCH[1]}"
+            [ -n "$pv" ] && [ "$U_EXP" -ge "$pv" ] && U_RE=$((U_EXP - pv))
+        fi
+        if [ "$U_RC_SF" != null ]; then
+            U_RSF=$U_RC_SF; pv=""
+            [ "$U_NEW" = false ] && [[ "$PREV_SNAP" =~ \"servfail\":[[:space:]]*([0-9]+) ]] && pv="${BASH_REMATCH[1]}"
+            [ -n "$pv" ] && [ "$U_RC_SF" -ge "$pv" ] && U_RSF=$((U_RC_SF - pv))
+        fi
+        NEW_ENTRY="${NEW_ENTRY%\}},\"ue\":${U_RE},\"usf\":${U_RSF}}"
+    fi
     [ -n "$UPHIST_JSON" ] && NEW_ENTRY="${NEW_ENTRY%\}},\"u_by\":$UPHIST_JSON}"
     mkdir -p "$(dirname "$HIST_PATH")"
     write_history "$NEW_ENTRY" "$HIST_PATH"

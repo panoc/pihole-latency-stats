@@ -1,4 +1,4 @@
-# ⌨️ Pi-hole Latency Stats 5.0: Command Line
+# ⌨️ Pi-hole Latency Stats 5.2: Command Line
 
 Everything here can also be done in the dashboard (see the [User Guide](USAGE.md)). The command line is for those who prefer a terminal, for scripts, and for advanced use.
 
@@ -91,17 +91,19 @@ The values are checked exactly as in the dashboard, then applied, and the profil
 | `RUN_EVERY` | Run every (minutes) | 1–1440 |
 | `UCC` | Unbound cache counts | `true`, `false` |
 | `MAX_DB_DAYS` | Days to analyze | 1–365 |
-| `ENABLE_UNBOUND` | Unbound stats | `auto`, `true`, `false` |
+| `ENABLE_UNBOUND` | Local resolver stats (Unbound or dnscrypt-proxy) | `auto`, `true`, `false` |
 | `EXCLUDE_PTR` | Ignore reverse lookups | `true`, `false` |
 | `MIN_LATENCY_CUTOFF`, `MAX_LATENCY_CUTOFF` | Ignore replies faster / slower than (ms) | number, or empty = off |
 | `L01` … `L20` | Tiers (ms) | numbers in any order, empty = unused |
+| `UPSTREAM_TIERS` | Upstream distribution tiers (ms) | numbers separated by commas (up to 20), e.g. `8,12,16,32,64,128,256,512,1000`; empty = the Unbound ranges |
 | `ENABLE_MATH_ALL_TIME`, `ENABLE_MATH_30D`, `ENABLE_MATH_7D`, `ENABLE_MATH_24H`, `ENABLE_MATH_12H` | Median & P95 per window | `true`, `false` |
 | `ENABLE_UPSTREAM_DIST` | Upstream chart | `true`, `false` |
 | `ENABLE_UPSTREAM_MATH_ALL_TIME` | Upstream median/P95 (whole range) | `true`, `false` |
-| `UPSTREAM_DIST_MIN_CUTOFF` | Unbound cache limit (ms) | number, `0` = count everything |
+| `UPSTREAM_DIST_MIN_CUTOFF` | Local cache limit (ms) | number, `0` = count everything |
 | `UPSTREAM_BY_PROVIDER` | Group upstream servers by provider | `true`, `false` |
 | `MAX_HISTORY_ENTRIES` | History points kept | 100–200000 |
 | `ENABLE_CACHE` | Daily cache | `true`, `false` |
+| `DASH_LAYOUT` | Dashboard layout | card names separated by commas, `-` in front hides one, e.g. `dist,up-dist,-dct,lat`; empty = default. Cards (default order): `sys dist lat up-dist up unb-dist uup eff unb dc dct dce` |
 
 ```bash
 sudo phls set default RUN_EVERY=60
@@ -147,13 +149,13 @@ sudo /opt/phls/pihole_stats.sh -c /etc/phls/profiles/default.conf -24h
 
 Domain options can be repeated, or take a comma list (`-edm a.com,b.com`). A query counts if it matches any of them.
 
-### Unbound
+### Unbound and dnscrypt-proxy
 
 | Option | Meaning |
 |---|---|
-| `-unb` | Always include Unbound's stats |
+| `-unb` | Always include Unbound's / dnscrypt-proxy's stats (when installed) |
 | `-no-unb` | Never include them |
-| `-unb-only` | Only Unbound's stats (can't be combined with a domain filter) |
+| `-unb-only` | Only Unbound's / dnscrypt-proxy's stats (can't be combined with a domain filter) |
 | `-ucc` | Also count the messages and RRsets in Unbound's cache |
 
 ### Output

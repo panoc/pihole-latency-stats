@@ -1,4 +1,4 @@
-# 📦 Pi-hole Latency Stats 5.0: Manual and Offline Installation
+# 📦 Pi-hole Latency Stats 5.2: Manual and Offline Installation
 
 **Most people don't need this page.** The one-line install in the [README](../README.md) does everything:
 

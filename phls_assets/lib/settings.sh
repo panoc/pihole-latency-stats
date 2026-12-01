@@ -31,7 +31,7 @@ PHLS_SCHEMA=(
 "RUN_EVERY|int|1|1440|Schedule|Run every (minutes)|How often the analysis runs. Each run adds one point to the history graphs."
 "UCC|bool|||Schedule|Unbound cache counts|Also record how many messages / RRsets are in Unbound's cache (needs Unbound)."
 "MAX_DB_DAYS|int|1|365|Analysis|Days to analyze|How far back the analysis looks (Pi-hole keeps 91 days by default)."
-"ENABLE_UNBOUND|enum|auto,true,false||Analysis|Unbound stats|auto = only if Unbound is installed and used by Pi-hole."
+"ENABLE_UNBOUND|enum|auto,true,false||Analysis|Local resolver stats|Stats of Unbound or dnscrypt-proxy on this machine. auto = only when Pi-hole uses it as an upstream server; true = whenever it is installed; false = never."
 "EXCLUDE_PTR|bool|||Analysis|Ignore reverse lookups (PTR)|Reverse lookups (IP to name, mostly for your own devices) are left out of the latency and upstream stats. They still count in the totals."
 "MIN_LATENCY_CUTOFF|numopt|0|60000|Analysis|Ignore replies faster than (ms)|Empty = off."
 "MAX_LATENCY_CUTOFF|numopt|0|60000|Analysis|Ignore replies slower than (ms)|Empty = off."
@@ -55,6 +55,7 @@ PHLS_SCHEMA=(
 "L18|numopt|0|60000|Tiers|Tier 18 up to (ms)|"
 "L19|numopt|0|60000|Tiers|Tier 19 up to (ms)|"
 "L20|numopt|0|60000|Tiers|Tier 20 up to (ms)|"
+"UPSTREAM_TIERS|tierlist|0|60000|Tiers|Upstream distribution tiers|Upper limit of each tier of the upstream distribution in ms, separated by commas (up to 20). Empty = the same ranges as the Unbound distribution: 8, 16, 32, 64, 128, 256, 512 ms and 1 s."
 "ENABLE_MATH_ALL_TIME|bool|||Median & P95|Whole range|Median/P95 for the full range."
 "ENABLE_MATH_30D|bool|||Median & P95|Last 30 days|"
 "ENABLE_MATH_7D|bool|||Median & P95|Last 7 days|"
@@ -62,11 +63,16 @@ PHLS_SCHEMA=(
 "ENABLE_MATH_12H|bool|||Median & P95|Last 12 hours|"
 "ENABLE_UPSTREAM_DIST|bool|||Charts|Upstream chart|Show the chart of upstream (forwarded) replies."
 "ENABLE_UPSTREAM_MATH_ALL_TIME|bool|||Charts|Upstream median/P95 (whole range)|"
-"UPSTREAM_DIST_MIN_CUTOFF|num|0|60000|Charts|Unbound cache limit (ms)|Replies from Unbound on this machine faster than this came from its cache and are not counted as upstream lookups. Other servers are always counted. 0 = count everything."
+"UPSTREAM_DIST_MIN_CUTOFF|num|0|60000|Charts|Local cache limit (ms)|Replies from Unbound or dnscrypt-proxy (with its cache on) on this machine faster than this came from its cache and are not counted as upstream lookups. Other servers are always counted. 0 = count everything."
 "UPSTREAM_BY_PROVIDER|bool|||Charts|Group upstream servers by provider|On: servers of the same public DNS provider (e.g. Cloudflare 1.1.1.1 and 1.0.0.1) count as one upstream. Off: every server separately."
 "MAX_HISTORY_ENTRIES|int|100|200000|Charts|History points kept|8640 = 30 days at one run every 5 minutes."
 "ENABLE_CACHE|bool|||Performance|Daily cache|Counts finished days once. Results are identical; runs are much faster."
+"DASH_LAYOUT|layout|||Layout|Dashboard layout|Order of the dashboard cards, and which are shown: card names separated by commas, a - in front hides one. Empty = default order, all shown."
 )
+
+# The dashboard cards the layout can order / hide (sys = the overview, always at the top)
+PHLS_CARDS="sys dist lat up-dist up unb-dist uup eff unb dc dct dce"
+PHLS_CARDS_OLD="mem up-tab"   # cards that were merged into others: still accepted in saved layouts, ignored by the dashboard
 
 # Which profile type each setting applies to: d = dashboard, r = report, dr = both (default)
 declare -A PHLS_SCOPE=(
@@ -74,7 +80,7 @@ declare -A PHLS_SCOPE=(
     [REPORT_RANGE]=r [REPORT_FROM]=r [REPORT_TO]=r [REPORT_COUNT]=r [REPORT_NX]=r [REPORT_UNBOUND]=r
     [ENABLE_MATH_30D]=d [ENABLE_MATH_7D]=d [ENABLE_MATH_24H]=d [ENABLE_MATH_12H]=d
     [ENABLE_UPSTREAM_DIST]=d [ENABLE_UPSTREAM_MATH_ALL_TIME]=d [UPSTREAM_DIST_MIN_CUTOFF]=d [UPSTREAM_BY_PROVIDER]=d
-    [MAX_HISTORY_ENTRIES]=d [ENABLE_CACHE]=d
+    [MAX_HISTORY_ENTRIES]=d [ENABLE_CACHE]=d [DASH_LAYOUT]=d [UPSTREAM_TIERS]=d
 )
 phls_scope() { printf '%s' "${PHLS_SCOPE[$1]:-dr}"; }
 
@@ -84,6 +90,7 @@ PHLS_DEFAULTS_UCC="false"
 declare -A PHLS_DEFAULT=(
     [RUN_EVERY]="$PHLS_DEFAULTS_RUN_EVERY" [UCC]="$PHLS_DEFAULTS_UCC" [PROFILE_TYPE]="dashboard" [FILTER_DOMAIN]=""
     [REPORT_RANGE]="all" [REPORT_FROM]="" [REPORT_TO]="" [REPORT_COUNT]="all" [REPORT_NX]="false" [REPORT_UNBOUND]="include"
+    [DASH_LAYOUT]=""
 )
 # phls_value FILE KEY -> the value in FILE, or the default of a PHLS-only key that is missing
 phls_value() {
@@ -116,6 +123,19 @@ phls_valid() {
             [ -z "$val" ] && return 0
             [[ "$val" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2})?$ ]] && date -d "$val" +%s >/dev/null 2>&1 \
                 || { echo "must be a date like 2026-11-10 or 2026-11-10 08:30"; return 1; } ;;
+        tierlist)
+            [ -z "$val" ] && return 0
+            local t n=0 okt=true
+            [[ "$val" =~ ^[0-9]{1,5}(\.[0-9]{1,4})?(,[0-9]{1,5}(\.[0-9]{1,4})?)*$ ]] || okt=false
+            [ "$okt" = true ] && for t in ${val//,/ }; do n=$((n + 1)); awk -v v="$t" -v a="$min" -v b="$max" 'BEGIN { exit !(v + 0 > a + 0 && v + 0 <= b + 0) }' || okt=false; done
+            [ "$n" -le 20 ] || okt=false
+            [ "$okt" = true ] || { echo "up to 20 numbers in ms (above 0, at most $max), separated by commas; empty = the Unbound ranges"; return 1; } ;;
+        layout)
+            [ -z "$val" ] && return 0
+            local c ok=true
+            [ ${#val} -le 400 ] && [[ "$val" =~ ^-?[a-z-]+(,-?[a-z-]+)*$ ]] || ok=false
+            [ "$ok" = true ] && for c in ${val//,/ }; do [[ " $PHLS_CARDS $PHLS_CARDS_OLD " == *" ${c#-} "* ]] || ok=false; done
+            [ "$ok" = true ] || { echo "card names separated by commas (a - in front hides one), from: ${PHLS_CARDS// /, }"; return 1; } ;;
         *) echo "bad schema"; return 1 ;;
     esac
     return 0

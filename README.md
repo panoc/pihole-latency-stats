@@ -5,11 +5,11 @@
   <img src="assets/title.png" height="50" alt="Pi-hole Latency Stats">
 
   <p>
-    <b>How fast does your Pi-hole really answer? And your upstream DNS? And Unbound?</b>
+    <b>How fast does your Pi-hole really answer? And your upstream DNS? And Unbound or dnscrypt-proxy?</b>
   </p>
 </div>
 
-**Pi-hole Latency Stats (PHLS)** measures how quickly your **Pi-hole** answers DNS queries, how fast your **upstream servers** (Unbound, Cloudflare, Quad9, your ISP…) respond, and how well **Unbound**'s cache works. It shows everything on a **web dashboard** that updates by itself, and you manage it from the browser.
+**Pi-hole Latency Stats (PHLS)** measures how quickly your **Pi-hole** answers DNS queries, how fast your **upstream servers** (Unbound, dnscrypt-proxy, Cloudflare, Quad9, your ISP…) respond, and how well **Unbound** or **dnscrypt-proxy** is doing: cache, resolvers, health. It shows everything on a **web dashboard** that updates by itself, and you manage it from the browser.
 
 It helps you answer questions like:
 - *"Is my internet slow because of DNS, or because of something else?"*
@@ -27,11 +27,15 @@ It helps you answer questions like:
 
 **📊 Exact statistics.** Average, median, 95th percentile and standard deviation of every answered query. Nothing is estimated or sampled: the numbers are exact, even with millions of queries.
 
-**📶 Latency tiers.** Queries are grouped by speed (e.g. *under 1 ms*, *1–16 ms*, *over 512 ms*), so you see at a glance how many were instant and how many were slow. You choose the tiers.
+**📶 Latency tiers.** Queries are grouped by speed (e.g. *under 1 ms*, *1–16 ms*, *over 512 ms*), so you see at a glance how many were instant and how many were slow. You choose the tiers, separately for all queries and for upstream queries.
 
 **🌐 Upstream servers, one by one.** Each upstream server gets its own chart, plus a comparison table: share of queries, average, median, 95th percentile and how many replies took over 1 second. Unbound's cache answers and conditional forwarding (local names sent to your router) are kept apart, so the numbers show real upstream speed.
 
-**🔄 Unbound.** Cache hit rate, prefetch, cache memory, cached items and Unbound's own response times, all detected automatically.
+**🔄 Unbound.** Cache hit rate, stale answers (`serve-expired`), prefetch, SERVFAIL rate, a health check (dropped queries, DNSSEC failures), cache memory and cached items, and Unbound's own lookup times and latency distribution, all detected automatically.
+
+**🔐 dnscrypt-proxy.** Its resolvers one by one (healthy, idle, degraded or failing), the fastest and slowest, its average response, cache and uptime, read from dnscrypt-proxy's monitoring UI.
+
+**🧩 Your dashboard, your way.** Choose which cards a profile shows and in which order, drag a chart taller or shorter, and hover (or tap) any number in the overview to see what it means.
 
 **📈 History.** Every run adds a point to the history charts, so you see trends over days and weeks.
 
@@ -73,6 +77,7 @@ The results are identical to a full count; they were checked against an independ
 - **Pi-hole v6**, installed directly on the machine (not in Docker)
 - A Debian-based system with systemd: Raspberry Pi OS, Debian, Ubuntu, DietPi…
 - *(Optional)* **Unbound** on the same machine, for the Unbound statistics
+- *(Optional)* **dnscrypt-proxy 2.1.10 or newer** on the same machine, with its monitoring UI turned on, for the dnscrypt-proxy statistics ([how](docs/USAGE.md#8-unbound-and-dnscrypt-proxy))
 
 Everything else (`sqlite3`, a small web server for the dashboard) is installed for you.
 
@@ -107,10 +112,11 @@ http://<your-pi-ip>:8080/
 </a>
 
 - **Header:** time of the last analysis, the countdown to the next one, a **▶ Run now** button, the profile menu and **⚙ Manage**.
-- **System overview:** Pi-hole's totals and latency at a glance, next to Unbound's cache and memory.
+- **System overview:** Pi-hole's totals and latency at a glance, next to Unbound's or dnscrypt-proxy's. Hover (or tap) any number to see what it means.
 - **Latency distribution:** all answered queries, and upstream queries only, for 12 h, 24 h, 7 days, 30 days, all time or a custom range.
 - **Upstream servers:** pick one server or all of them, and compare them in a table.
-- **History charts** for Pi-hole, upstream and Unbound. They have a log scale, scrolling and bar or line view, and you can reorder or collapse them.
+- **History charts** for Pi-hole, upstream, Unbound and dnscrypt-proxy, from 12 hours to all time or a custom range. They have a log scale, scrolling, bar or line view, and you can drag them taller or shorter.
+- **Layout:** pick which cards each profile shows and in which order (**⚙ Manage → Settings → Layout**).
 - **Themes** (dark, light, high contrast) in the footer.
 
 ---
@@ -121,7 +127,9 @@ http://<your-pi-ip>:8080/
 
 **Which upstream is faster?** With more than one upstream server in Pi-hole, the comparison table on the upstream card shows each one side by side. Different servers of the same provider can perform differently, so each server is shown separately. You can group them by provider in Settings if you prefer.
 
-**Is Unbound worth it?** The upstream card shows how many of Unbound's replies came from its own cache, and the Unbound card shows its hit rate and prefetch. Set the *Unbound cache limit* to 0 to see what your devices actually experience, cache included, and back to 4 ms to see the real upstream speed.
+**Is Unbound worth it?** The upstream card shows how many of Unbound's replies came from its own cache, and the Unbound card shows its hit rate and prefetch. Set the *Local cache limit* to 0 to see what your devices actually experience, cache included, and back to 4 ms to see the real upstream speed.
+
+**Which dnscrypt-proxy resolver is fastest?** The dnscrypt-proxy card lists every resolver with its average response, success rate and status, and the overview shows the fastest and slowest healthy ones.
 
 **How fast is one service?** Add a profile with **Domains** set, for example `youtube.com,googlevideo.com,ytimg.com`, to get its own dashboard. Or make it a **report profile** for a one-off text report over any dates.
 
@@ -134,13 +142,14 @@ http://<your-pi-ip>:8080/
 | 👉 **[User Guide](docs/USAGE.md)** | Dashboard, settings, profiles, reports, upstream and Unbound statistics, updating, troubleshooting |
 | 👉 **[Command Line](docs/COMMAND_LINE.md)** | The `phls` command and, for advanced use, `pihole_stats.sh` options and JSON output |
 | 👉 **[Manual / Offline Installation](docs/MANUAL_INSTALLATION.md)** | Installing from downloaded files, without the dashboard, or on another port |
+| 👉 **[Release Notes 5.2.0](RELEASE_NOTES_5.2.0.md)** | What is new in 5.2: dnscrypt-proxy, more Unbound statistics, layout and more |
 | 👉 **[Release Notes 5.0.0](RELEASE_NOTES_5.0.0.md)** | What is new in 5.0 |
 
 ---
 
 ## 🔄 Updating
 
-When a new version is out, the **⚙ Manage** button shows a yellow badge (e.g. `⬆ 5.0.1`). Open **⚙ Manage → PHLS → Update**, enter your Pi-hole password, and that's it. Your settings and history are kept.
+When a new version is out, the **⚙ Manage** button shows a yellow badge (e.g. `⬆ 5.2.1`). Open **⚙ Manage → PHLS → Update**, enter your Pi-hole password, and that's it. Your settings and history are kept.
 
 From the command line: `sudo phls update`.
 

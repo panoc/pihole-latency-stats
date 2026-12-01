@@ -16,8 +16,8 @@
 # Internal: setup (used by the installer), apply (dashboard changes), check-update
 # Author: panoc - https://github.com/panoc/pihole-latency-stats - GPLv3
 # ==============================================================================
-PHLS_VERSION="5.1.0"
-PHLS_BUILD="beta.2"
+PHLS_VERSION="5.0.0"
+PHLS_BUILD="beta.22"
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 SELF_DIR="$(dirname "$SELF")"
@@ -451,6 +451,10 @@ cmd_apply() {
         done
         logger -t phls "dashboard changed profile $p: ${changed:-nothing}" 2>/dev/null
         local type; type=$(phls_profile_type "$p")
+        # only the card layout changed: nothing to analyze again
+        if [ "$changed" = "DASH_LAYOUT " ]; then
+            rm -f "$f"; write_status "$p" "done" "Layout saved."; continue
+        fi
         if [ "$type" = report ]; then
             rm -f "$f"
             [ "$oldtype" != report ] && unschedule_profile "$p"
@@ -587,7 +591,9 @@ cmd_edit() {
                 IFS='|' read -r key typ min max group label help <<< "${SHOWN[$((a-1))]}"
                 [ -n "$help" ] && say "${D}$help${N}"
                 case "$typ" in bool) say "${D}true / false${N}" ;; enum) say "${D}${min//,/ / }${N}" ;; numopt|domain|datetime) say "${D}- = empty${N}" ;;
-                    range) say "${D}all, custom (From - To), or e.g. 24h, 7d${N}" ;; esac
+                    range) say "${D}all, custom (From - To), or e.g. 24h, 7d${N}" ;;
+                    layout) say "${D}cards: ${PHLS_CARDS// /, }  (- in front hides one; - alone = default)${N}" ;;
+                    tierlist) say "${D}e.g. 8,12,16,32,64,128,256,512,1000  (- = the Unbound ranges)${N}" ;; esac
                 local nv; read -r -p "$label [$(phls_value "$f" "$key")]: " nv < "$TTY_IN"
                 [ -z "$nv" ] && continue
                 [ "$nv" = "-" ] && nv=""
