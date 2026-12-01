@@ -107,6 +107,8 @@ http://<your-pi-ip>:8080/
 
 ## 🖥️ The dashboard
 
+**[▶ Try the live demo](https://panoc.github.io/pihole-latency-stats/demo/)**: the real dashboard with sample data, nothing to install. Switch between the *unbound*, *dnscrypt-proxy* and *multi-upstream* profiles at the top.
+
 <a href="https://raw.githubusercontent.com/panoc/pihole-latency-stats/main/assets/phls_gif_small.gif" target="_blank">
 <img src="https://raw.githubusercontent.com/panoc/pihole-latency-stats/main/assets/phls_gif_small.gif" alt="Dashboard" width="100%" style="border-radius: 6px;">
 </a>

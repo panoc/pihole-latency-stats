@@ -6,7 +6,7 @@ layout: default
 
 **See how fast your Pi-hole, your upstream DNS servers, Unbound and dnscrypt-proxy really answer.** *Exact statistics, a live dashboard, and everything managed from your browser.*
 
-[Install](#install){: .btn } [View on GitHub](https://github.com/panoc/pihole-latency-stats){: .btn } [Latest Release](https://github.com/panoc/pihole-latency-stats/releases/latest){: .btn }
+[▶ Live demo](https://panoc.github.io/pihole-latency-stats/demo/){: .btn } [Install](#install){: .btn } [View on GitHub](https://github.com/panoc/pihole-latency-stats){: .btn } [Latest Release](https://github.com/panoc/pihole-latency-stats/releases/latest){: .btn }
 
 </div>
 

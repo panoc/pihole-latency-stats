@@ -837,13 +837,13 @@
                     <div class="card-header hdr-two border-0 bg-transparent p-0 mb-1 d-flex justify-content-between align-items-center">
                         <div class="hdr-line1"><span></span><div class="header-title">UNBOUND - UPSTREAM/ROOT LATENCY DISTRIBUTION</div><div class="header-controls hdr-btns"><button class="btn-icon btn-min" id="unbDist-expand-btn" onclick="toggleHeight('unb-dist-chart-container', this)">&#8597;</button><button class="btn-icon btn-min" id="unbDist-collapse-btn" onclick="toggleCollapse('unb-dist-chart-content', this)">&#8722;</button></div></div>
                         <div class="hdr-line2"><div class="header-controls">
-                            <button class="btn-icon" id="unbDist-log-btn" title="Toggle Log Scale" onclick="toggleLog('unbDist')">㏒</button>
                             <button class="btn-filter f-unbDist f-12h" onclick="updateUnbDistTime('12h')">12H</button>
                             <button class="btn-filter f-unbDist f-24h" onclick="updateUnbDistTime('24h')">24H</button>
                             <button class="btn-filter f-unbDist f-7d" onclick="updateUnbDistTime('7d')">7D</button>
                             <button class="btn-filter f-unbDist f-30d" onclick="updateUnbDistTime('30d')">30D</button>
                             <button class="btn-filter f-unbDist f-cust" onclick="updateUnbDistTime('cust')">Custom</button>
                             <button class="btn-filter f-unbDist f-all active" onclick="updateUnbDistTime('all')" title="Everything since Unbound last started">Since start</button>
+                            <button class="btn-icon" id="unbDist-log-btn" title="Toggle Log Scale" onclick="toggleLog('unbDist')">㏒</button>
                         </div><div class="header-controls">
                         </div></div>
                     </div>
@@ -1161,7 +1161,7 @@
 // =========================================================
 // 1. CONSTANTS & CONFIGURATION
 // =========================================================
-const currentDashVersion = "v3.2.0";
+const currentDashVersion = "v3.0.0";
 const CHART_LINE_THICKNESS = 2.0;
 
 // Shorthand Selectors

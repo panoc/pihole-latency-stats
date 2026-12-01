@@ -1,0 +1,4 @@
+#!/bin/sh
+# Stand-in for unbound-control, for the PHLS demo data (PHLS demo): prints the demo's statistics.
+# Installed as /usr/sbin/unbound-control on the machine that builds the demo data (build.sh does it).
+cat "${PHLS_DEMO_UNBOUND_STATS:-/tmp/phls_demo_unbound.txt}"
