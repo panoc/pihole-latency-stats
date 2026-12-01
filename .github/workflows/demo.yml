@@ -1,0 +1,55 @@
+# Update the online demo (https://panoc.github.io/pihole-latency-stats/demo/) from the GitHub website:
+#   Actions -> "Update demo" -> Run workflow (from main) -> Run workflow
+#
+# It copies the dashboard of this branch (phls_assets/dash.html) into demo/, with tools/demo/demo.js
+# answering its requests with sample data, and saves that in the repository. GitHub Pages then
+# publishes it within a minute or two.
+# Tick "Also make new sample data" after a release that changes what the engine writes: the real
+# engine (phls_assets/pihole_stats.sh) is run on simulated Pi-hole databases (tools/demo/build.sh).
+name: Update demo
+
+on:
+  workflow_dispatch:
+    inputs:
+      data:
+        description: "Also make new sample data (needed when the engine's data changed)"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-demo
+  cancel-in-progress: false
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the demo
+        env:
+          DATA: ${{ inputs.data }}
+        run: |
+          if [ "$DATA" = "true" ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq sqlite3 >/dev/null
+            bash tools/demo/build.sh data
+          else
+            bash tools/demo/build.sh page
+          fi
+
+      - name: Save it in the repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add demo
+          if git diff --cached --quiet; then
+            echo "The demo is already up to date."
+          else
+            git commit -m "Update demo"
+            git push
+          fi
+          echo "### Demo: https://${GITHUB_REPOSITORY_OWNER}.github.io/${GITHUB_REPOSITORY#*/}/demo/" >> "$GITHUB_STEP_SUMMARY"
