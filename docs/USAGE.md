@@ -269,8 +269,9 @@ The report opens in a window with:
 
 ```
 Total Queries        : 37442
-Unsuccessful Queries : 422 (1.1%)
-Total Valid Queries  : 37020
+Unsuccessful Queries : 22 (0.1%)
+Duplicates           : 400 (counted as valid)
+Total Valid Queries  : 37420
 Blocked / Ignored    : 5971 / 12639 (49.7%)
 Analyzed Queries     : 18410 (49.2%)
 Average Latency      : 20.90 ms
@@ -279,6 +280,8 @@ Median  Latency      : 4.23 ms
 ```
 
 - **Total Queries** is every query in the time range (and the domains). It is the same whatever you choose under *Queries*.
+- **Unsuccessful Queries** got no answer: Pi-hole logged no reply time for them.
+- **Duplicates** (shown only when there are some) were answered, just not timed: a device asked for the same name twice at the same moment (same name, type and device, within 0.25 s). Pi-hole sends one question upstream and answers both copies with the one reply, but logs a reply time only for the first. Windows Delivery Optimization and game launchers do this a lot, and you see more of them with a slower upstream. They count as **valid**, not as unsuccessful, and are not part of the latency numbers. In the dashboard they show next to *Unsuccessful* as *+ N duplicates*.
 - **Blocked** are queries Pi-hole blocked. **Ignored** are queries left out by your choices, e.g. the cache answers when *Queries = upstream*, or replies outside the cutoffs.
 - **Analyzed Queries** are the queries the latency numbers and tiers are based on. *Analyzed (upstream) + Analyzed (pihole) = Analyzed (all)*.
 

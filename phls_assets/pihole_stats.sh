@@ -22,7 +22,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 
-VERSION="v5.2.0"
+VERSION="v5.0.0"
 UPSTREAM_DIST_MIN_CUTOFF="4"  # Minimum latency (ms) for the Upstream Graph
 UPSTREAM_TIERS=""             # Upstream distribution tiers (ms, comma-separated); empty = the Unbound ranges
 UPDATE_MSG=""
@@ -1281,7 +1281,7 @@ load_unbound_results() {
 }
 
 # --- 9. ORCHESTRATOR ---
-P_TOTAL=0; P_INVALID=0; P_VALID=0; P_BLOCKED=0; P_ANALYZED=0; P_IGNORED=0; P_AVG="0.00"; P_MED="0.00"; P_95="0.00"; P_STD="0.00"
+P_TOTAL=0; P_INVALID=0; P_VALID=0; P_BLOCKED=0; P_ANALYZED=0; P_IGNORED=0; P_DUP=0; P_AVG="0.00"; P_MED="0.00"; P_95="0.00"; P_STD="0.00"
 P_HEX=0; P_HGD=0; P_HFR=0; P_HPR=0
 
 declare -a TIER_LABELS; declare -a TIER_COUNTS; declare -a TIER_PCTS
@@ -1308,7 +1308,7 @@ collect_pihole_stats() {
 
     if [ "$SHOW_UNBOUND" == "only" ]; then
         MODE_LABEL="Unbound Only"
-        P_TOTAL=0; P_INVALID=0; P_VALID=0; P_BLOCKED=0; P_ANALYZED=0; P_IGNORED=0
+        P_TOTAL=0; P_INVALID=0; P_VALID=0; P_BLOCKED=0; P_ANALYZED=0; P_IGNORED=0; P_DUP=0
         P_AVG="0.00"; P_MED="0.00"; P_95="0.00"; P_STD="0.00"
         load_unbound_results
         if [ "$HAS_UNBOUND" != "true" ]; then HAS_UNBOUND="true"; U_STATUS="Error: Service Down"; fi
@@ -1394,6 +1394,13 @@ collect_pihole_stats() {
         if [ "$has_dom" -eq 0 ]; then discover_upstreams "$DBfile" id; [ "$HAS_FWD" = true ] && SRC="query_storage"
         else discover_upstreams "$DBfile" text; NP=1; fi
     fi
+    # Duplicates: a query with no reply time that an answered twin (same domain, type and client) sent within
+    # 0.25 s covers: Pi-hole answered both with the one upstream reply (Windows Delivery Optimization, game
+    # launchers...). They count as valid, not as unsuccessful. Needs Pi-hole v6's query_storage (read by id).
+    local DUP_EXPR="0"
+    if [ "$(printf '.timeout 30000\nSELECT COUNT(*) FROM sqlite_master WHERE type = %s AND name = %s;\n' "'table'" "'query_storage'" | sqlite3 "$DBfile" 2>/dev/null)" = "1" ]; then
+        DUP_EXPR="EXISTS (SELECT 1 FROM query_storage qa JOIN query_storage qb ON qb.timestamp BETWEEN qa.timestamp - 0.25 AND qa.timestamp + 0.25 WHERE qa.id = qq.id AND qb.id <> qa.id AND qb.domain = qa.domain AND qb.type = qa.type AND qb.client = qa.client AND qb.reply_time IS NOT NULL)"
+    fi
     # upstream numbers that occur (per-server stats only with 2 or more servers)
     local PLIST=""
     if [ "$NP" -gt 1 ] && [ "$has_dom" -eq 0 ]; then PLIST=$(seq 1 $(( NP > 14 ? 14 : NP )) | tr '\n' ' '); [ "$NP" -gt 14 ] && PLIST+="15"; fi
@@ -1458,13 +1465,13 @@ collect_pihole_stats() {
     # $1 = extra column expression (window mask or day), $2 = WHERE condition, $3/$4 = u/fb column
     classified() {
         echo "SELECT rt, x,
- CASE WHEN rt IS NULL THEN 0 WHEN m THEN 2 WHEN b THEN 1 ELSE 3 END AS c,
+ CASE WHEN rt IS NULL THEN (CASE WHEN dup THEN 4 ELSE 0 END) WHEN m THEN 2 WHEN b THEN 1 ELSE 3 END AS c,
  CASE WHEN m THEN ${TIER_CASE//reply_time/rt} END AS t,
  CASE WHEN m THEN ${HEALTH_CASE//reply_time/rt} END AS h,
  $3 AS u,
  $4 AS fb
- FROM (SELECT reply_time AS rt, $1 AS x, $IS_MET AS m, $IS_BLK AS b, $FC AS fc
-       FROM $SRC WHERE $2 $SQL_DOMAIN_CLAUSE LIMIT -1 OFFSET 0)"
+ FROM (SELECT reply_time AS rt, $1 AS x, $IS_MET AS m, $IS_BLK AS b, $FC AS fc, CASE WHEN reply_time IS NULL THEN $DUP_EXPR END AS dup
+       FROM $SRC qq WHERE $2 $SQL_DOMAIN_CLAUSE LIMIT -1 OFFSET 0)"
     }
 
     # --- Probe: a few index seeks only (instant). A COUNT(*) would read the whole timestamp index, which is
@@ -1537,7 +1544,7 @@ collect_pihole_stats() {
     # key = every column packed into one integer; u = server (0..15) * 32 + bucket (0..20, 31 = Unbound cache) < 512
     agg_insert() {
         if [ "$HAVE_UPSERT" = true ]; then
-            echo "INSERT INTO agg SELECT (((((IFNULL(fb, 61001) * $2 + x) * 4 + c) * 32 + IFNULL(t, 31)) * 5 + IFNULL(h, 4)) * 513 + IFNULL(u, 512)), x, c, t, h, u, fb, 1, IFNULL(rt, 0.0), IFNULL(rt * rt, 0.0) FROM ($1) WHERE true"
+            echo "INSERT INTO agg SELECT (((((IFNULL(fb, 61001) * $2 + x) * 5 + c) * 32 + IFNULL(t, 31)) * 5 + IFNULL(h, 4)) * 513 + IFNULL(u, 512)), x, c, t, h, u, fb, 1, IFNULL(rt, 0.0), IFNULL(rt * rt, 0.0) FROM ($1) WHERE true"
             echo " ON CONFLICT(k) DO UPDATE SET n = n + 1, s = s + excluded.s, q = q + excluded.q;"
         else
             echo "INSERT INTO agg (x, c, t, h, u, fb, n, s, q) SELECT x, c, t, h, u, fb, COUNT(*), SUM(rt), SUM(rt * rt) FROM ($1) GROUP BY x, c, t, h, u, fb;"
@@ -1567,7 +1574,7 @@ collect_pihole_stats() {
         local settled_to=$(( (QUERY_END - SETTLE) / DAY ))         # days < this are finished (+2h margin)
         # Fingerprint of everything that changes how a row is counted
         local FP
-        FP=$(printf '%s\n' "phls-cache-4" "$DBfile" "$IS_MET" "$IS_BLK" "$IS_UP" "$IS_UC" "$U_ALWAYS" "$TIER_CASE" "$HEALTH_CASE" "$UP_CASE" "$FB_EXPR" | md5sum | cut -c1-32)
+        FP=$(printf '%s\n' "phls-cache-5" "$DBfile" "$IS_MET" "$IS_BLK" "$IS_UP" "$IS_UC" "$U_ALWAYS" "$TIER_CASE" "$HEALTH_CASE" "$UP_CASE" "$FB_EXPR" | md5sum | cut -c1-32)
         local c_fp="" c_cs="" c_ce="" c_watch="" valid=false reason="new"
         if [ -s "$CACHE_FILE" ]; then
             # Read cache state and re-check sample days against the database (index seeks only)
@@ -1955,6 +1962,7 @@ collect_pihole_stats() {
             if (inmain) {
                 tot += n
                 if (c == 0) inv += n; else val += n
+                if (c == 4) dup += n
                 if (c == 1) blk += n
                 if (c == 2) { an += n; dur += s; sqs += q; tier[t] += n; hl[h] += n }
             }
@@ -1982,7 +1990,7 @@ collect_pihole_stats() {
         }
         $1 == "PCT" { if ($3 == "M") pm[$2] = $4; else pp[$2] = $4 }
         END {
-            print "P_TOTAL=" f0(tot); print "P_INVALID=" f0(inv); print "P_VALID=" f0(val)
+            print "P_TOTAL=" f0(tot); print "P_INVALID=" f0(inv); print "P_VALID=" f0(val); print "P_DUP=" f0(dup)
             print "P_BLOCKED=" f0(blk); print "P_ANALYZED=" f0(an)
             print "P_HEX=" f0(hl[0]); print "P_HGD=" f0(hl[1]); print "P_HFR=" f0(hl[2]); print "P_HPR=" f0(hl[3])
             if (an > 0) { print "P_AVG=" avg(dur, an); print "P_STD=" sd(dur, sqs, an) }
@@ -2068,7 +2076,7 @@ collect_pihole_stats() {
 
     REF_COUNT=0; UPINFO_JSON=""; UPHIST_JSON=""
     while IFS='=' read -r _k _v; do [ -n "$_k" ] && printf -v "$_k" '%s' "$_v"; done < "$VALS"
-    P_IGNORED=$((P_VALID - P_BLOCKED - P_ANALYZED))
+    P_IGNORED=$((P_VALID - P_BLOCKED - P_ANALYZED - ${P_DUP:-0}))
 
     load_unbound_results
     phls_mark unbound_wait
@@ -2088,6 +2096,7 @@ print_text_report() {
     L_LINES+=("-----------------------------------------------------")
     L_LINES+=("Total Queries        : $P_TOTAL")
     if [ "$P_TOTAL" -gt 0 ]; then PCT=$(awk "BEGIN {printf \"%.1f\", ($P_INVALID/$P_TOTAL)*100}"); L_LINES+=("Unsuccessful Queries : $P_INVALID ($PCT%)"); else L_LINES+=("Unsuccessful Queries : 0 (0.0%)"); fi
+    [ "${P_DUP:-0}" -gt 0 ] && L_LINES+=("Duplicates           : $P_DUP (counted as valid)")
     L_LINES+=("Total Valid Queries  : $P_VALID")
     if [ "$P_VALID" -gt 0 ]; then
         SUM_BI=$((P_BLOCKED + P_IGNORED))
@@ -2253,7 +2262,7 @@ print_json_report() {
     # correctly when the browser is in another time zone
     JSTR="{\"version\": \"$VERSION\", \"hostname\": \"${HOSTNAME:-$(hostname)}\", \"date\": \"$CURRENT_DATE\", \"epoch\": $CURRENT_EPOCH, \"time_period\": \"$TIME_LABEL\", \"mode\": \"$MODE_LABEL\""
     if [ -n "$DOMAIN_FILTER" ]; then JSTR="$JSTR, \"domain_filter\": \"$DOMAIN_FILTER\""; fi
-    JSTR="$JSTR, \"stats\": {\"total_queries\": $P_TOTAL, \"unsuccessful\": $P_INVALID, \"total_valid\": $P_VALID, \"blocked\": $P_BLOCKED, \"ignored\": $P_IGNORED, \"analyzed\": $P_ANALYZED}"
+    JSTR="$JSTR, \"stats\": {\"total_queries\": $P_TOTAL, \"unsuccessful\": $P_INVALID, \"duplicates\": ${P_DUP:-0}, \"total_valid\": $P_VALID, \"blocked\": $P_BLOCKED, \"ignored\": $P_IGNORED, \"analyzed\": $P_ANALYZED}"
     # Global Health (All Time)
     JSTR="$JSTR, \"latency\": {\"average\": $P_AVG, \"median\": $P_MED, \"p95\": $P_95, \"stddev\": $P_STD, \"health\": {\"ex\": ${P_HEX:-0}, \"gd\": ${P_HGD:-0}, \"fr\": ${P_HFR:-0}, \"pr\": ${P_HPR:-0}}}"
     JSTR="$JSTR, \"tiers\": ["

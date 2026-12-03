@@ -629,7 +629,7 @@
                             <div class="col-lg-6 vertical-divider ov-col">
                                 <div class="internal-header text-pihole">Pi-hole (Global)</div>
                                 <div class="stat-row"><span class="stat-label">Total Queries</span><div class="stat-data-container"><span class="stat-value" id="p_total">--</span><span class="badge-sub"></span></div></div>
-                                <div class="stat-row"><span class="stat-label">Unsuccessful</span><div class="stat-data-container"><span class="stat-value" id="p_invalid">--</span><span class="badge-sub" id="p_invalid_pct"></span></div></div>
+                                <div class="stat-row"><span class="stat-label">Unsuccessful <span class="stat-hint" id="p_dup_hint"></span></span><div class="stat-data-container"><span class="stat-value" id="p_invalid">--</span><span class="badge-sub" id="p_invalid_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Total Valid</span><div class="stat-data-container"><span class="stat-value" id="p_valid">--</span><span class="badge-sub"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Blocked / Ignored</span><div class="stat-data-container"><span class="stat-value" id="p_blocked" style="white-space:nowrap">--</span><span class="badge-sub" id="p_blocked_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Analyzed</span><div class="stat-data-container"><span class="stat-value" id="p_analyzed">--</span><span class="badge-sub" id="p_analyzed_pct"></span></div></div>
@@ -802,21 +802,21 @@
                         </div><div class="header-controls" id="upLinks">
                             <label class="up-info" style="padding:0; cursor:pointer" title="Ticked: this card and the upstream distribution above always show the same time range"><input type="checkbox" id="upTabLink" onchange="setUpTabLink(this.checked)" style="vertical-align:middle"> Same time range</label>
                             <label class="up-info" style="padding:0; cursor:pointer" title="Ticked: picking a server here also picks it in the upstream distribution above, and the other way round"><input type="checkbox" id="upSrvLink" onchange="setUpSrvLink(this.checked)" style="vertical-align:middle"> Same server as above</label>
-                        </div></div>
+                        </div><div class="header-controls" id="up-hdr-right" style="display:none"></div></div>
                     </div>
                     <div id="up-card-chart-content" class="card-content-wrapper">
                         <div id="up-tab-section">
                             <div class="up-info" id="up-tab-note"></div>
                             <div id="up-compare-wrap" style="overflow-x:auto;"></div>
                         </div>
-                        <div class="up-sub-hdr">
-                            <div class="header-controls">
+                        <div class="up-sub-hdr" id="up-sub-hdr">
+                            <div class="header-controls" id="up-sub-left">
                                 <span class="up-sub-title">History: <b id="upHistName">all upstream servers</b></span>
                                 <button class="btn-icon" id="up-log-btn" title="Toggle Log Scale" onclick="toggleLog('up')">㏒</button>
                                 <button class="btn-icon" id="up-type-btn" title="Toggle Bar/Line" onclick="toggleChartType('up')">📈</button>
                                 <button class="btn-icon" id="up-scroll-btn" title="Toggle Scroll" onclick="toggleScroll('up')">↔</button>
                             </div>
-                            <div class="header-controls">
+                            <div class="header-controls" id="up-sub-right">
                                 <span class="stat-pick" id="up-pick"></span><div id="up-legend" class="external-legend-container"></div>
                                 <button class="btn-icon btn-min" id="up-collapse-btn" title="Fold the history chart" onclick="toggleCollapse('up-chart-content', this)">&#8722;</button>
                             </div>
@@ -1161,7 +1161,7 @@
 // =========================================================
 // 1. CONSTANTS & CONFIGURATION
 // =========================================================
-const currentDashVersion = "v3.2.0";
+const currentDashVersion = "v3.0.0";
 const CHART_LINE_THICKNESS = 2.0;
 
 // Shorthand Selectors
@@ -1937,11 +1937,20 @@ function renderUpTable(data) {
         : `Showing <b>${R(mode)}</b>; the upstream distribution above shows ${R(cardMode)}.`) +
         ` Click a row to see its history below${st.srvLinked ? ' (and in the distribution above)' : ''}; click a column name to sort.`;
 }
-// one upstream server: no table or links, the card is just the history chart (as before 5.1)
+// one upstream server: no table or links, the card is just the history chart (as before 5.1),
+// laid out like the other charts: range buttons + log/type/scroll on one row, picks and legend on the right
 function upTabSingle(single, mode) {
     $('up-tab-section').style.display = single ? 'none' : '';
     $('upLinks').style.display = single ? 'none' : '';
     $('upCardTitle').innerText = single ? 'PIHOLE UPSTREAM (ms)' : 'UPSTREAM SERVERS';
+    const left = document.querySelector('.f-upTab').parentNode, subL = $('up-sub-left'), right = $('up-hdr-right'), subR = $('up-sub-right');
+    ['up-log-btn', 'up-type-btn', 'up-scroll-btn'].forEach(id => (single ? left : subL).appendChild($(id)));
+    ['up-pick', 'up-legend'].forEach(id => single ? right.appendChild($(id)) : subR.insertBefore($(id), $('up-collapse-btn')));
+    right.style.display = single ? '' : 'none';
+    $('up-sub-hdr').style.display = single ? 'none' : '';
+    if (single && $('up-chart-content').classList.contains('collapsed')) {   // its fold button is hidden now: the card's own one folds it
+        $('up-chart-content').classList.remove('collapsed'); $('up-collapse-btn').innerHTML = '&#8722;';
+    }
     updateFilterButtons('f-upTab', mode);
 }
 
@@ -2124,8 +2133,8 @@ window.addEventListener('resize', placePop);
 // texts for the overview (numbers that change are added when the data is drawn)
 const OV_POPS = {
     p_total: 'Every query Pi-hole logged in this time range (and for the domains, if the profile has some).',
-    p_invalid: 'Queries with no reply time recorded: no answer came back, or Pi-hole didn\'t log one. Left out of everything below.',
-    p_valid: 'Total queries minus unsuccessful: every query that got a reply.',
+    p_invalid: 'Queries that got no answer: no reply time recorded, and no identical query answered at the same moment. Left out of everything below.',
+    p_valid: 'Total queries minus unsuccessful: every query that got a reply, duplicates included.',
     p_blocked: 'Blocked: queries Pi-hole blocked (gravity, deny lists, regex…).\nIgnored: replies this profile\'s settings leave out, e.g. Pi-hole\'s cache answers when Queries = upstream, reverse (PTR) lookups, or replies outside the latency cutoffs.\nThe % is both together, of all queries.',
     p_analyzed: 'The queries the latency numbers are worked out from: total valid − blocked − ignored.',
     p_avg: 'Average reply time of the analyzed queries. A few slow replies pull it up, so compare it with the median.',
@@ -2804,6 +2813,10 @@ async function fetchData() {
         // Populate Stats
         setTxt('p_total', s.total_queries);
         setTxt('p_invalid', s.unsuccessful); setTxt('p_invalid_pct', calcPct(s.unsuccessful, s.total_queries));
+        // duplicates: answered with the reply to an identical query sent at the same moment (valid, not timed)
+        const dup = Number(s.duplicates || 0);
+        setTxt('p_dup_hint', dup > 0 ? `+ ${formatK(dup)} duplicates` : '');
+        setPop(popTarget('p_invalid'), OV_POPS.p_invalid + (dup > 0 ? `\n\nDuplicates: ${dup}. The same domain, type and client asked twice at the same moment (e.g. Windows Delivery Optimization, game launchers): Pi-hole answered both with one upstream reply but logged no time for the second. Counted as valid, not timed.` : ''));
         setTxt('p_valid', s.total_valid);
         setTxt('p_blocked', s.blocked + " / " + s.ignored);
         setTxt('p_blocked_pct', calcPct(Number(s.blocked)+Number(s.ignored), s.total_queries));
