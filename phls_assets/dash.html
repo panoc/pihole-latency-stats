@@ -282,7 +282,6 @@
         .btn-min { margin-left: 8px; }
 
         /* Custom Inputs */
-        #themeSelector { height: 24px; padding: 0 5px; font-size: 0.75rem; background: var(--btn-bg); color: var(--text-main); border: 1px solid var(--border-color); margin-left: 10px; }
         .custom-range-inputs { display: none; align-items: center; gap: 5px; margin-left: 5px; margin-bottom: 8px; padding-left: 5px; }
         .custom-range-inputs.show { display: flex; }
         .date-input { background: var(--bg-card); border: 1px solid var(--border-color); color: var(--text-main); padding: 1px 5px; border-radius: 3px; font-size: 0.75rem; }
@@ -385,7 +384,11 @@
         .dashboard-tip a { color: var(--text-bright); text-decoration: none; border-bottom: 1px solid rgba(128,128,128,0.3); }
         .dashboard-tip a:hover { color: var(--acc-vibrant); border-bottom-color: var(--acc-vibrant); }
 
-        .version-footer { display: flex; justify-content: center; align-items: center; padding-top: 15px; border-top: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-muted); white-space: nowrap; gap: 10px; }
+        .version-footer { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; padding-top: 15px; border-top: 1px solid var(--border-color); font-size: 0.85rem; color: var(--text-muted); white-space: nowrap; gap: 10px; }
+        .version-footer .vf-versions { grid-column: 2; display: flex; align-items: center; gap: 10px; }
+        .version-footer .vf-theme { grid-column: 3; justify-self: end; display: inline-flex; align-items: center; gap: 6px; }
+        .theme-dd .hdr-btn { margin-left: 0; }
+        .theme-dd .prof-menu { top: auto; bottom: 27px; }   /* at the bottom of the page: opens upwards */
         .v-num { color: var(--acc-vibrant); font-weight: 700; font-family: monospace; }
         .new-version-link { color: var(--acc-yellow); text-decoration: none; font-weight: bold; margin-left: 5px; }
 
@@ -400,8 +403,6 @@
         @media (max-width: 768px) {
             .header-wrapper { flex-direction: column; text-align: center; gap: 10px; }
             .header-logo-svg { height: 36px; width: auto; margin-bottom: 5px; }
-            #themeSelector { display: none; }
-            #mobile-theme-container { display: block !important; }
             
             .card-header { flex-direction: column; height: auto !important; padding: 10px 5px; }
             .header-title { position: static; transform: none; margin: 10px 0; order: 2; white-space: normal; font-size: 0.9rem; }
@@ -412,7 +413,8 @@
             .hdr-two .hdr-line2 { justify-content: center; }
             
             .chart-container, .chart-container-scrollable { height: 250px; }
-            .version-footer { flex-wrap: wrap !important; white-space: normal !important; height: auto !important; padding-bottom: 20px; }
+            .version-footer { grid-template-columns: 1fr; justify-items: center; white-space: normal !important; height: auto !important; padding-bottom: 20px; }
+            .version-footer .vf-versions, .version-footer .vf-theme { grid-column: 1; justify-self: center; flex-wrap: wrap; justify-content: center; }
         }
         /* --- Settings panel & header buttons --- */
         .hdr-actions { display: inline-flex; align-items: center; white-space: nowrap; }
@@ -1089,19 +1091,21 @@
         See <a href="https://github.com/panoc/pihole-latency-stats" target="_blank">Full Documentation</a>.
     </div>
     <div class="version-footer">
-        Script version: <span class="v-num" id="script-v-num">Loading...</span> <span id="script-new-v"></span>
-        <span style="margin: 0 10px; opacity: 0.5;">|</span>
-        Dashboard version: <span class="v-num" id="dash-v-num">--</span> <span id="dash-new-v"></span>
-        
-        <div id="mobile-theme-container" style="margin-top: 10px; width: 100%;">
-            <hr>
-            Theme: 
-            <select id="themeSelectorMobile" onchange="applyTheme(this.value)" style="padding: 5px; margin-left: 10px;">
-                <option value="dark">Dark Theme</option>
-                <option value="light">Light Theme</option>
-                <option value="contrast">High Contrast</option>
-            </select>
-        </div>
+        <span class="vf-versions">
+            <span>Script version: <span class="v-num" id="script-v-num">Loading...</span> <span id="script-new-v"></span></span>
+            <span style="opacity: 0.5;">|</span>
+            <span>Dashboard version: <span class="v-num" id="dash-v-num">--</span> <span id="dash-new-v"></span></span>
+        </span>
+        <span class="vf-theme">Theme:
+            <span class="prof-dd theme-dd">
+                <button class="hdr-btn" id="themeBtn" title="Colours of the dashboard" onclick="toggleThemeMenu(event)">Dark ▾</button>
+                <span class="prof-menu" id="themeMenu">
+                    <a data-theme-opt="dark" onclick="applyTheme('dark')">Dark</a>
+                    <a data-theme-opt="light" onclick="applyTheme('light')">Light</a>
+                    <a data-theme-opt="contrast" onclick="applyTheme('contrast')">High contrast</a>
+                </span>
+            </span>
+        </span>
     </div>
 </div>
 
@@ -1161,7 +1165,7 @@
 // =========================================================
 // 1. CONSTANTS & CONFIGURATION
 // =========================================================
-const currentDashVersion = "v3.2.1";
+const currentDashVersion = "v3.0.0";
 const CHART_LINE_THICKNESS = 2.0;
 
 // Shorthand Selectors
@@ -1324,8 +1328,7 @@ function loadState() {
     if (!saved) return;
 
     if (saved.theme) {
-        if ($('themeSelector')) $('themeSelector').value = saved.theme;
-        if ($('themeSelectorMobile')) $('themeSelectorMobile').value = saved.theme;
+        showThemeChoice(saved.theme);
         applyTheme(saved.theme);
     }
 
@@ -2310,9 +2313,14 @@ function renderGenericHistory(key) {
                 }}
             }
         },
+        // a card drawn while hidden measured 0 px wide (2 time labels): recount the labels at the real width
+        onResize: (chart, size) => {
+            const t = chart.options.scales.x.ticks, n = Math.max(2, Math.floor(size.width / 95));
+            if (size.width > 0) t.maxTicksLimit = n;   // Chart.js redraws right after this callback
+        },
         scales: {
             x: { ticks: { color: styles.getPropertyValue('--chart-text').trim(), maxRotation: 0, minRotation: 0, autoSkip: true, autoSkipPadding: 14,
-                          maxTicksLimit: Math.max(2, Math.floor((cfg.scroll ? parseInt(container.style.width) : (container ? container.clientWidth : 900)) / 95)) }, grid: { display: false } },
+                          maxTicksLimit: Math.max(2, Math.floor((cfg.scroll ? parseInt(container.style.width) : ((container && container.clientWidth) || 900)) / 95)) }, grid: { display: false } },
             y: { type: cfg.log ? 'logarithmic' : 'linear', grid: { color: styles.getPropertyValue('--chart-grid').trim() }, ticks: { color: styles.getPropertyValue('--chart-text').trim(), callback: (v) => formatK(v) }, suggestedMax: (cfg.log || def.max) ? undefined : suggestedMax, max: (def.max && !cfg.log) ? def.max : undefined, beginAtZero: !cfg.log }
         }
     };
@@ -2700,11 +2708,7 @@ function applyTheme(theme) {
     if (theme === 'dark') document.documentElement.removeAttribute('data-theme');
     else document.documentElement.setAttribute('data-theme', theme);
     
-    // Sync selectors
-    const desktopSel = $('themeSelector');
-    const mobileSel = $('themeSelectorMobile');
-    if(desktopSel) desktopSel.value = theme;
-    if(mobileSel) mobileSel.value = theme;
+    showThemeChoice(theme);
     
     saveState();
     localStorage.setItem('phls_theme', theme); // Redundant backup
@@ -3097,8 +3101,21 @@ async function initSettingsUi() {
         } else $('profileDD').style.display = 'none';
     } catch (e) { /* older setup or plain file server: no settings */ }
 }
-function toggleProfileMenu(e) { e.stopPropagation(); $('profileMenu').classList.toggle('open'); }
-document.addEventListener('click', () => { const m = $('profileMenu'); if (m) m.classList.remove('open'); });
+function toggleProfileMenu(e) { e.stopPropagation(); $('themeMenu').classList.remove('open'); $('profileMenu').classList.toggle('open'); }
+document.addEventListener('click', () => { ['profileMenu', 'themeMenu'].forEach(id => { const m = $(id); if (m) m.classList.remove('open'); }); });
+// footer theme menu: the same kind of list as the profile menu
+function toggleThemeMenu(e) {
+    e.stopPropagation(); $('profileMenu').classList.remove('open');
+    const open = !$('themeMenu').classList.contains('open');
+    showThemeChoice(AppState.theme || 'dark');
+    $('themeMenu').classList.toggle('open', open);
+}
+function showThemeChoice(theme) {
+    const names = { dark: 'Dark', light: 'Light', contrast: 'High contrast' }, t = names[theme] ? theme : 'dark';
+    if ($('themeBtn')) $('themeBtn').textContent = names[t] + ' ▾';
+    document.querySelectorAll('#themeMenu a').forEach(a => a.classList.toggle('cur', a.dataset.themeOpt === t));
+    if ($('themeMenu')) $('themeMenu').classList.remove('open');
+}
 function switchProfile(p) { const u = new URL(window.location.href); u.searchParams.set('p', p); window.location.href = u.toString(); }
 
 // ---------- Header: next scheduled run + Run now ----------

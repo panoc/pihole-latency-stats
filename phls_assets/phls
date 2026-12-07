@@ -16,8 +16,8 @@
 # Internal: setup (used by the installer), apply (dashboard changes), check-update
 # Author: panoc - https://github.com/panoc/pihole-latency-stats - GPLv3
 # ==============================================================================
-PHLS_VERSION="5.2.1"
-PHLS_BUILD=""
+PHLS_VERSION="5.0.0"
+PHLS_BUILD="beta.22"
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 SELF_DIR="$(dirname "$SELF")"
@@ -122,16 +122,21 @@ detect_pihole() {
 refresh_auth_info() {
     local f="$PHLS_STATUS/pihole_auth" toml="/etc/pihole/pihole.toml"
     [ -d "$PHLS_STATUS" ] || return 0
+    local cur=""; [ -r "$f" ] && read -r cur < "$f"
+    [[ "$cur" == *" days="* ]] || set -- force          # written by an older version: add the days once
     [ -e "$f" ] && [ -e "$toml" ] && [ ! "$toml" -nt "$f" ] && [ "${1:-}" != "force" ] && return 0
     command -v pihole-FTL >/dev/null 2>&1 || return 0
-    local pw app local_auth
+    local pw app local_auth days
     pw=$(pihole-FTL --config webserver.api.pwhash 2>/dev/null | tail -n 1)
     app=$(pihole-FTL --config webserver.api.app_pwhash 2>/dev/null | tail -n 1)
     local_auth=$(pihole-FTL --config webserver.api.localAPIauth 2>/dev/null | tail -n 1)
+    # how many days Pi-hole keeps in its database: the most "Days to analyze" can be
+    days=$(pihole-FTL --config database.maxDBdays 2>/dev/null | tail -n 1)
+    [[ "$days" =~ ^[0-9]+$ ]] && [ "$days" -ge 1 ] && [ "$days" -le 365 ] || days=0   # 0 = not known
     local tmp; tmp=$(mktemp "$f.XXXXXX") || return 0
-    printf 'password=%s localauth=%s\n' \
+    printf 'password=%s localauth=%s%s\n' \
         "$([ -n "$pw$app" ] && [ "$pw$app" != '""' ] && echo yes || echo no)" \
-        "$([ "$local_auth" = "false" ] && echo no || echo yes)" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f"
+        "$([ "$local_auth" = "false" ] && echo no || echo yes)" " days=$days" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$f"
 }
 
 # ------------------------------------------------------------------------------

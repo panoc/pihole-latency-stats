@@ -90,7 +90,7 @@ The values are checked exactly as in the dashboard, then applied, and the profil
 | `REPORT_UNBOUND` | Unbound section (reports) | `include`, `only`, `none` |
 | `RUN_EVERY` | Run every (minutes) | 1–1440 |
 | `UCC` | Unbound cache counts | `true`, `false` |
-| `MAX_DB_DAYS` | Days to analyze | 1–365 |
+| `MAX_DB_DAYS` | Days to analyze | 1 – the days Pi-hole keeps (`database.maxDBdays`, 91 by default) |
 | `ENABLE_UNBOUND` | Local resolver stats (Unbound or dnscrypt-proxy) | `auto`, `true`, `false` |
 | `EXCLUDE_PTR` | Ignore reverse lookups | `true`, `false` |
 | `MIN_LATENCY_CUTOFF`, `MAX_LATENCY_CUTOFF` | Ignore replies faster / slower than (ms) | number, or empty = off |

@@ -101,8 +101,10 @@ get_sched() {
     every=$(phls_value "$f" RUN_EVERY)
     [ "$(phls_profile_type "$p")" = dashboard ] && [ -s "$PHLS_STATUS/next_$p.json" ] && nx=$(head -c 256 "$PHLS_STATUS/next_$p.json" | sed -n 's/.*"next":\([0-9]*\).*/\1/p')
     [ -s "$PHLS_STATUS/run_$p.json" ] && run=$(head -c 512 "$PHLS_STATUS/run_$p.json")
-    printf '{"ok":true,"type":"%s","now":%s,"next":%s,"every":%s,"running":%s,"last_run":%s}' \
-        "$(phls_profile_type "$p")" "$(date +%s)" "${nx:-null}" "$(json_str "$every")" "$(is_running "$p" && echo true || echo false)" "$run"
+    # the profile's card layout rides along: every open dashboard picks up a change within a minute
+    printf '{"ok":true,"type":"%s","now":%s,"next":%s,"every":%s,"running":%s,"last_run":%s,"layout":%s}' \
+        "$(phls_profile_type "$p")" "$(date +%s)" "${nx:-null}" "$(json_str "$every")" "$(is_running "$p" && echo true || echo false)" "$run" \
+        "$(json_str "$(phls_value "$f" DASH_LAYOUT)")"
 }
 
 # Last text report of a report profile (download=1: as a file, named by the dashboard)
@@ -132,8 +134,12 @@ get_settings() {
     fi
     printf '{"ok":true,"profile":%s,"profile_type":"%s","profiles":%s,"types":%s,"auth":"%s","pending":%s,"status":%s,"schema":[' \
         "$(json_str "$p")" "$(phls_profile_type "$p")" "$(list_profiles)" "$(list_types)" "$auth" "$pend" "$st"
+    local pdays; pdays=$(phls_pihole_days)
     for l in "${PHLS_SCHEMA[@]}"; do
         IFS='|' read -r key typ min max group label help <<< "$l"
+        if [ "$key" = "MAX_DB_DAYS" ] && [ -n "$pdays" ] && [ "$pdays" -lt "$max" ]; then
+            max=$pdays; help="How far back the analysis looks. Pi-hole keeps $pdays days in its database, so at most $pdays."
+        fi
         [ $first -eq 0 ] && printf ','; first=0
         printf '{"key":"%s","type":"%s","min":%s,"max":%s,"group":%s,"label":%s,"help":%s,"scope":"%s"}' \
             "$key" "$typ" "$(json_str "$min")" "$(json_str "$max")" "$(json_str "$group")" "$(json_str "$label")" "$(json_str "$help")" "$(phls_scope "$key")"
@@ -299,6 +305,7 @@ save_settings() {
         printf '%s' "$changes"
     } > "$tmp" && chmod 640 "$tmp" && mv -f "$tmp" "$PHLS_PENDING/$p.conf" || { rm -f "$tmp"; fail 500 "Cannot write pending changes"; }
     local m="Saved. Applying and rerunning the analysis…"; [ "$(phls_profile_type "$p")" = report ] && m="Saved. Applying the settings…"
+    [ "$n" -eq 1 ] && [[ "$changes" == DASH_LAYOUT=* ]] && m="Layout saved."
     reply 200 "{\"ok\":true,\"changed\":$n,\"message\":\"$m\"}"
 }
 

@@ -168,7 +168,7 @@ Each profile has its own settings. Dashboard profiles and report profiles show o
 
 | Setting | Default | What it does |
 |---|---|---|
-| **Days to analyze** | Pi-hole's own setting (91) | How far back the analysis looks. Pi-hole keeps 91 days by default. |
+| **Days to analyze** | Pi-hole's own setting (91) | How far back the analysis looks. It can't be more than the days Pi-hole keeps in its database (`database.maxDBdays`, 91 by default); if you lower that later, the analysis uses Pi-hole's number. |
 | **Local resolver stats** | auto | Stats of Unbound or dnscrypt-proxy on this machine. **auto**: only when it is installed, running **and** used by Pi-hole. **true**: always. **false**: never. |
 | **Ignore reverse lookups (PTR)** | on | Reverse lookups (IP address → name, mostly for your own devices) are left out of the latency and upstream statistics. They still count in the totals. |
 | **Ignore replies faster than / slower than (ms)** | off | Leave out extremely fast or slow replies, for example to hide the occasional 30-second timeout. Empty = off. |

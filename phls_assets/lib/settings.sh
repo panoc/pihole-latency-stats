@@ -30,7 +30,7 @@ PHLS_SCHEMA=(
 "REPORT_UNBOUND|enum|include,only,none||Report|Unbound section|include = add Unbound's stats when Pi-hole uses Unbound; only = only Unbound's stats; none = leave them out."
 "RUN_EVERY|int|1|1440|Schedule|Run every (minutes)|How often the analysis runs. Each run adds one point to the history graphs."
 "UCC|bool|||Schedule|Unbound cache counts|Also record how many messages / RRsets are in Unbound's cache (needs Unbound)."
-"MAX_DB_DAYS|int|1|365|Analysis|Days to analyze|How far back the analysis looks (Pi-hole keeps 91 days by default)."
+"MAX_DB_DAYS|int|1|365|Analysis|Days to analyze|How far back the analysis looks. At most as many days as Pi-hole keeps in its database (91 by default)."
 "ENABLE_UNBOUND|enum|auto,true,false||Analysis|Local resolver stats|Stats of Unbound or dnscrypt-proxy on this machine. auto = only when Pi-hole uses it as an upstream server; true = whenever it is installed; false = never."
 "EXCLUDE_PTR|bool|||Analysis|Ignore reverse lookups (PTR)|Reverse lookups (IP to name, mostly for your own devices) are left out of the latency and upstream stats. They still count in the totals."
 "MIN_LATENCY_CUTOFF|numopt|0|60000|Analysis|Ignore replies faster than (ms)|Empty = off."
@@ -112,7 +112,9 @@ phls_valid() {
     case "$typ" in
         bool) [[ "$val" == "true" || "$val" == "false" ]] || { echo "must be true or false"; return 1; } ;;
         enum) [[ ",$min," == *",$val,"* && -n "$val" ]] || { echo "must be one of: ${min//,/, }"; return 1; } ;;
-        int)  [[ "$val" =~ ^[0-9]{1,7}$ ]] && (( 10#$val >= min && 10#$val <= max )) || { echo "must be a whole number from $min to $max"; return 1; } ;;
+        int)  local why=""
+              if [ "$key" = "MAX_DB_DAYS" ]; then local pd; pd=$(phls_pihole_days); [ -n "$pd" ] && [ "$pd" -lt "$max" ] && { max=$pd; why=" (Pi-hole keeps $pd days)"; }; fi
+              [[ "$val" =~ ^[0-9]{1,7}$ ]] && (( 10#$val >= min && 10#$val <= max )) || { echo "must be a whole number from $min to $max$why"; return 1; } ;;
         num|numopt)
             [ "$typ" = "numopt" ] && [ -z "$val" ] && return 0
             [[ "$val" =~ ^[0-9]{1,6}(\.[0-9]{1,4})?$ ]] || { echo "must be a number$([ "$typ" = numopt ] && echo ' (or empty)')"; return 1; }
@@ -176,6 +178,19 @@ phls_sort_tiers() {
 phls_check_tiers() {
     awk -F'=' '$1 ~ /^L[0-9][0-9]$/ && $2 != "" { n++; v[n] = $2 + 0; k[n] = $1 }
         END { for (i = 2; i <= n; i++) if (v[i] <= v[i-1]) { print k[i] " must be larger than " k[i-1]; exit 1 } }'
+}
+
+# How many days Pi-hole keeps in its database (database.maxDBdays), as root last read it from
+# pihole.toml; empty if not known. Days to analyze cannot be more than this.
+phls_pihole_days() {
+    local l="" d=""
+    [ -r "$PHLS_STATUS/pihole_auth" ] && read -r l < "$PHLS_STATUS/pihole_auth"
+    [[ " $l " =~ \ days=([0-9]+)\  ]] && d="${BASH_REMATCH[1]}"
+    if [ -z "$d" ] && [ -r "$PHLS_ETC/phls.conf" ]; then
+        d=$(sed -n 's/^PIHOLE_DAYS="\{0,1\}\([0-9]*\)"\{0,1\}[[:space:]]*$/\1/p' "$PHLS_ETC/phls.conf" | head -n 1)
+    fi
+    [[ "$d" =~ ^[0-9]+$ ]] && [ "$d" -ge 1 ] && [ "$d" -le 365 ] && echo "$d"
+    return 0
 }
 
 # Domains setting: empty, or up to 10 comma-separated items like  youtube  github.com  *.netflix.com  =youtube.com

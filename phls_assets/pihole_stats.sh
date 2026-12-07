@@ -22,7 +22,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 
-VERSION="v5.2.1"
+VERSION="v5.0.0"
 UPSTREAM_DIST_MIN_CUTOFF="4"  # Minimum latency (ms) for the Upstream Graph
 UPSTREAM_TIERS=""             # Upstream distribution tiers (ms, comma-separated); empty = the Unbound ranges
 UPDATE_MSG=""
@@ -1327,6 +1327,11 @@ collect_pihole_stats() {
     TS_NOW=$(date +%s); TS_12H=$((TS_NOW - 43200)); TS_24H=$((TS_NOW - 86400)); TS_7D=$((TS_NOW - 604800)); TS_30D=$((TS_NOW - 2592000))
     if [ "$DASH_MODE" = true ]; then
         QUERY_END="$TS_NOW"
+        # never more days than Pi-hole keeps (written by phls from pihole.toml; no extra process)
+        local keep_line="" keep_days=""
+        [ -r "$PHLS_STATE_DIR/status/pihole_auth" ] && read -r keep_line < "$PHLS_STATE_DIR/status/pihole_auth"
+        [[ " $keep_line " =~ \ days=([0-9]+)\  ]] && keep_days="${BASH_REMATCH[1]}"
+        [ -n "$keep_days" ] && [ -n "$MAX_DB_DAYS" ] && [ "$keep_days" -gt 0 ] && [ "$MAX_DB_DAYS" -gt "$keep_days" ] && MAX_DB_DAYS="$keep_days"
         if [ -n "$MAX_DB_DAYS" ] && [ "$MAX_DB_DAYS" -gt 0 ]; then DAYS_SEC=$((MAX_DB_DAYS * 86400)); QUERY_START=$((TS_NOW - DAYS_SEC)); TIME_LABEL="Last $MAX_DB_DAYS Days"
         else QUERY_START=0; TIME_LABEL="All Time (Full DB)"; fi
     fi
