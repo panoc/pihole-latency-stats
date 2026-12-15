@@ -659,7 +659,7 @@
 
                             <div class="col-lg-6 ov-col" id="dc-col" style="display:none">
                                 <div class="internal-header text-unbound">dnscrypt-proxy (Upstream)</div>
-                                <div class="stat-row"><span class="stat-label">Total Queries</span><div class="stat-data-container"><span class="stat-value" id="dc_total">--</span><span class="badge-sub" id="dc_qps"></span></div></div>
+                                <div class="stat-row"><span class="stat-label">Total Queries <span class="stat-hint" id="dc_since_hint"></span></span><div class="stat-data-container"><span class="stat-value" id="dc_total">--</span><span class="badge-sub" id="dc_qps"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Avg Response</span><div class="stat-data-container"><span class="stat-value" id="dc_avg">--</span><span class="badge-sub"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Cache Hits <span class="stat-hint">/ Misses</span></span><div class="stat-data-container"><span class="stat-value" id="dc_hm">--</span><span class="badge-sub" id="dc_hit_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Uptime</span><div class="stat-data-container"><span class="stat-value" id="dc_up">--</span><span class="badge-sub"></span></div></div>
@@ -691,7 +691,7 @@
 
                             <div class="col-lg-6" id="u-col">
                                 <div class="internal-header text-unbound">Unbound (Upstream)</div>
-                                <div class="stat-row"><span class="stat-label">Total Queries</span><div class="stat-data-container"><span class="stat-value" id="u_total">--</span><span class="badge-sub"></span></div></div>
+                                <div class="stat-row"><span class="stat-label">Total Queries <span class="stat-hint" id="u_since_hint"></span></span><div class="stat-data-container"><span class="stat-value" id="u_total">--</span><span class="badge-sub"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Hits</span><div class="stat-data-container"><span class="stat-value" id="u_hits">--</span><span class="badge-sub" id="u_hit_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Misses</span><div class="stat-data-container"><span class="stat-value" id="u_miss">--</span><span class="badge-sub" id="u_miss_pct"></span></div></div>
                                 <div class="stat-row"><span class="stat-label">Prefetch Jobs</span><div class="stat-data-container"><span class="stat-value" id="u_pre">--</span><span class="badge-sub" id="u_pre_pct"></span></div></div>
@@ -844,7 +844,7 @@
                             <button class="btn-filter f-unbDist f-7d" onclick="updateUnbDistTime('7d')">7D</button>
                             <button class="btn-filter f-unbDist f-30d" onclick="updateUnbDistTime('30d')">30D</button>
                             <button class="btn-filter f-unbDist f-cust" onclick="updateUnbDistTime('cust')">Custom</button>
-                            <button class="btn-filter f-unbDist f-all active" onclick="updateUnbDistTime('all')" title="Everything since Unbound last started">Since start</button>
+                            <button class="btn-filter f-unbDist f-all active" onclick="updateUnbDistTime('all')" title="Everything since PHLS began counting (kept across Unbound restarts)">All</button>
                             <button class="btn-icon" id="unbDist-log-btn" title="Toggle Log Scale" onclick="toggleLog('unbDist')">㏒</button>
                         </div><div class="header-controls">
                         </div></div>
@@ -1165,7 +1165,7 @@
 // =========================================================
 // 1. CONSTANTS & CONFIGURATION
 // =========================================================
-const currentDashVersion = "v3.2.2";
+const currentDashVersion = "v3.0.0";
 const CHART_LINE_THICKNESS = 2.0;
 
 // Shorthand Selectors
@@ -2059,6 +2059,47 @@ const htmlLegendSplitPlugin = {
 
 /** Generates Split-Bar datasets (Front/Back) for "Cut-off" visualization */
 // Unbound overview: stale answers, SERVFAIL, and one health line (all since Unbound started)
+// --- Totals kept across Unbound / dnscrypt-proxy restarts: the engine sends them next to the raw counters
+// (which the history charts use). Older engines don't: then the cards show the counters since the resolver started.
+function fmtSince(sec, short) {
+    const d = new Date(Number(sec) * 1000), p = n => String(n).padStart(2, '0');
+    return (short ? '' : d.getFullYear() + '-') + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+const isKnown = x => x !== null && x !== undefined;
+function unbView(u) {
+    if (!u || !u.totals) return u;
+    const t = u.totals, v = Object.assign({}, u), miss = isKnown(t.miss) ? Number(t.miss) : Number(u.total_miss), hm = Number(t.hits) + miss;
+    v.total_hits = t.hits; v.total_miss = miss; v.ratio = hm > 0 ? (t.hits * 100 / hm).toFixed(2) : '0.00';
+    if (isKnown(t.prefetch)) v.prefetch = t.prefetch;
+    if (isKnown(u.u_expired) && isKnown(t.stale)) v.u_expired = t.stale;
+    if (t.rc) v.rcode = { noerror: t.rc.noerror, nxdomain: t.rc.nxdomain, servfail: t.rc.sf, refused: t.rc.refused, nodata: t.rc.nodata };
+    if (t.dnssec) v.dnssec = t.dnssec;
+    if (t.health) v.health = t.health;
+    if (Array.isArray(t.hist) && t.hist.some(x => Number(x) > 0)) { v.histogram = {}; t.hist.forEach((x, i) => { v.histogram['b' + (i + 1)] = Number(x); }); }
+    if (isKnown(t.rec_avg)) v.rec_avg_ms = t.rec_avg;
+    v.since = t.since;
+    return v;
+}
+function dcView(dc) {
+    if (!dc || !dc.totals) return dc;
+    const t = dc.totals, v = Object.assign({}, dc);
+    v.dc_queries = t.queries;
+    if (isKnown(t.hits) && isKnown(t.miss)) { const hm = Number(t.hits) + Number(t.miss); v.dc_hits = t.hits; v.dc_miss = t.miss; v.ratio = hm > 0 ? t.hits * 100 / hm : 0; }
+    if (isKnown(t.blocked)) v.blocked = t.blocked;
+    if (isKnown(t.avg_ms)) v.dc_avg_ms = t.avg_ms;
+    v.since = t.since;
+    return v;
+}
+// "since 12-10 09:12" next to Total Queries, and the popup line on it
+function showSince(hintId, valId, v, who, upSec) {
+    setTxt(hintId, v && v.since ? 'since ' + fmtSince(v.since, true) : '');
+    const base = OV_POPS[valId] || '';
+    const line = v && v.since
+        ? `\n\nCounted since ${fmtSince(v.since)}, across ${who} restarts and reboots (${who} itself is up ${fmtUptime(upSec)}). Start from zero: ⚙ Manage → PHLS → Reset totals.`
+        : `\n\nSince ${who} last started.`;
+    setPop(popTarget(valId), base + line);
+}
+
 function renderUnboundHealth(u) {
     const total = Number(u.total_hits) + Number(u.total_miss), pct = (n) => total > 0 ? (n * 100 / total).toFixed(2) : '0.00';
     const show = (id, on) => { const e = $(id); if (e) e.style.display = on ? '' : 'none'; };
@@ -2089,7 +2130,7 @@ function renderUnboundHealth(u) {
     if (h.rl_max !== null && h.rl_max !== undefined) hint.push(`peak ${h.rl_max} waiting`);
     if (d.secure !== null && d.secure !== undefined) hint.push(`${formatK(d.secure)} DNSSEC-signed`);
     setTxt('u_health_hint', hint.join(' · '));
-    setPop($('u_health_row'), 'Since Unbound started.\n'
+    setPop($('u_health_row'), (u.since ? `Since ${fmtSince(u.since)} (across Unbound restarts); the peak is the highest since then.` : 'Since Unbound started.') + '\n'
         + `Request list full: ${num(h.exceeded)} · overwritten: ${num(h.overwritten)}\n`
         + `Timed out: ${num(h.timed_out)} · discarded (waited too long): ${num(h.discard_timeout)}\n`
         + `DNSSEC: ${num(d.secure)} signed, ${bogus} failed (bogus)\n`
@@ -2144,16 +2185,16 @@ const OV_POPS = {
     p_std: 'How spread out the reply times are. Large next to the average = a mix of instant cache answers and slow lookups.',
     p_med: 'Half of the analyzed queries were answered faster than this: the typical query.',
     p_95: '95% of the analyzed queries were answered faster than this; the slowest 5% took longer.',
-    u_total: 'Queries Unbound answered since it last started: hits + misses. Includes Pi-hole\'s own lookups (e.g. DNSSEC), so it differs from Pi-hole\'s numbers.',
+    u_total: 'Queries Unbound answered: hits + misses. Includes Pi-hole\'s own lookups (e.g. DNSSEC), so it differs from Pi-hole\'s numbers.',
     u_hits: 'Answered from Unbound\'s own cache, without asking upstream (stale answers included). % of Unbound\'s queries.',
     u_miss: 'Unbound had to ask upstream for these: your forwarders, or the root and authoritative servers. % of Unbound\'s queries.',
     u_pre: 'Records Unbound refreshed in the background (prefetch, and after serving a stale answer), so the next client gets a cached answer. % of hits.',
     u_exp: 'Answers served from expired cache (serve-expired): instant for the client, refreshed by Unbound in the background. % of all answers.',
     u_sf: 'SERVFAIL: Unbound couldn\'t get an answer (upstream down, timeout or DNSSEC failure). Amber from 1%, red from 5%. % of all answers.\nNXDOMAIN: the name doesn\'t exist. REFUSED: Unbound refused to answer (e.g. access-control).',
-    dc_total: 'Queries dnscrypt-proxy received since it started, and how many per second on average.',
-    dc_avg: 'dnscrypt-proxy\'s own average response time since it started, cache answers included.',
-    dc_hm: 'Answered from dnscrypt-proxy\'s cache / sent to a resolver, since it started. % is the hit rate.',
-    dc_up: 'How long dnscrypt-proxy has been running. Its counters start again from zero when it restarts.',
+    dc_total: 'Queries dnscrypt-proxy received, and how many per second it gets on average (since it started).',
+    dc_avg: 'dnscrypt-proxy\'s average response time, cache answers included.',
+    dc_hm: 'Answered from dnscrypt-proxy\'s cache / sent to a resolver. % is the hit rate.',
+    dc_up: 'How long dnscrypt-proxy has been running. Its own counters start again from zero when it restarts; PHLS keeps the totals across restarts.',
     dc_blk: 'Queries dnscrypt-proxy blocked with its own block lists (not Pi-hole\'s).',
     dc_res_sum: 'Healthy = in use and answering (97%+ success).\nPassive = idle, warming up, or not used for 5 minutes (stale).\nBad = degraded (90–97% success) or failing (under 90%).',
     dc_fast: 'The healthy resolver with the lowest average response.',
@@ -2589,13 +2630,14 @@ function renderUpstreamDistChart(data) {
 
 /** Render Unbound Distribution Chart */
 function renderUnboundDistChart(data) {
-    if (!data || !data.unbound || !data.unbound.histogram) { 
+    const ub = data ? unbView(data.unbound) : null;
+    if (!ub || !ub.histogram) { 
         $('row-unb-dist').style.display = 'none'; 
         return; 
     }
     $('row-unb-dist').style.display = 'block';
 
-    const h = data.unbound.histogram, u = data.unbound, mode = AppState.charts.unbDist.mode || 'all';
+    const h = ub.histogram, u = ub, mode = AppState.charts.unbDist.mode || 'all';
     let buckets = [h.b1, h.b2, h.b3, h.b4, h.b5, h.b6, h.b7, h.b8, h.b9].map(Number), exactAvg = (u.rec_avg_ms !== undefined) ? Number(u.rec_avg_ms) : null;
     const note = $('unbDist-note'); note.style.display = 'none';
     const win = unbWindowEntries(mode);
@@ -2605,7 +2647,7 @@ function renderUnboundDistChart(data) {
             win.forEach(e => e.ub.forEach((x, i) => { buckets[i] += Number(x) || 0; }));
             exactAvg = unbExactAvg(win);
         } else {
-            note.innerText = fullHistoryData.length ? 'No history for this range yet (it is recorded from PHLS 5.1 on): showing everything since Unbound started.' : 'Loading history...';
+            note.innerText = fullHistoryData.length ? `No history for this range yet (it is recorded from PHLS 5.1 on): showing everything since ${u.since ? fmtSince(u.since) : 'Unbound started'}.` : 'Loading history...';
             note.style.display = '';
         }
     }
@@ -2808,7 +2850,7 @@ async function fetchData() {
 
         if (!updateChecked) { checkForUpdates(data.version || "0.0.0"); updateChecked = true; }
 
-        const s = data.stats, l = data.latency, u = data.unbound;
+        const s = data.stats, l = data.latency, u = unbView(data.unbound);
         const unbDisplay = u ? 'flex' : 'none';
         
         if($('row-eff')) $('row-eff').style.display = unbDisplay;
@@ -2839,7 +2881,7 @@ async function fetchData() {
             badg.innerText = isActive ? "Unbound: Active" : "Unbound: Issue / Check";
             badg.className = "badge " + (isActive ? "bg-success" : "bg-danger");
 
-            setTxt('u_total', Number(u.total_hits)+Number(u.total_miss));
+            setTxt('u_total', Number(u.total_hits)+Number(u.total_miss)); showSince('u_since_hint', 'u_total', u, 'Unbound', u.rec_up);
             setTxt('u_hits', u.total_hits); setTxt('u_hit_pct', `(${u.ratio}%)`);
             setTxt('u_miss', u.total_miss); setTxt('u_miss_pct', `(${(100-parseFloat(u.ratio)).toFixed(2)}%)`);
             setTxt('u_pre', u.prefetch); setTxt('u_pre_pct', calcPct(u.prefetch, u.total_hits) + " of Hits");
@@ -2930,7 +2972,7 @@ function equalizeOvBoxes() {
 window.addEventListener('resize', () => { clearTimeout(equalizeOvBoxes.t); equalizeOvBoxes.t = setTimeout(equalizeOvBoxes, 120); });
 
 function renderDnscrypt(data) {
-    const dc = data.dnscrypt, st = data.dnscrypt_state || 'not_installed';
+    const dc = dcView(data.dnscrypt), st = data.dnscrypt_state || 'not_installed';
     // its card shows when Pi-hole uses dnscrypt-proxy: with its stats, or with why they can't be read
     const why = {
         monitor_off: "dnscrypt-proxy's monitoring UI is off, so its stats can't be read. Turn it on in dnscrypt-proxy.toml: [monitoring_ui] enabled = true. Any listen_address works, and a username and password are fine: PHLS reads them from the file.",
@@ -2940,6 +2982,7 @@ function renderDnscrypt(data) {
         error: "dnscrypt-proxy's monitoring UI didn't answer. Check that dnscrypt-proxy is running and that [monitoring_ui] listen_address can be reached from this machine."
     };
     $('dc-since').style.display = dc ? '' : 'none';
+    if (dc) $('dc-since').innerText = dc.since ? `(totals since ${fmtSince(dc.since)} · resolvers: since dnscrypt-proxy started)` : '(since dnscrypt-proxy started)';
     $('row-dct').style.display = dc ? 'flex' : 'none';
     $('row-dce').style.display = (dc && dc.cache_enabled) ? 'flex' : 'none';
     const msg = $('dc-msg');
@@ -2965,7 +3008,7 @@ function renderDnscrypt(data) {
         $('dc-res-table').innerHTML = h;
     }
     // overview: dnscrypt-proxy takes Unbound's place when it is the one in use (or answers more queries)
-    const u = data.unbound;
+    const u = unbView(data.unbound);
     // dnscrypt-proxy is in use but its stats can't be read, and Unbound isn't the one in use: show why there
     const dcWhy = !dc && !!why[st] && !u && ['not_installed', 'not_used', 'disabled'].includes(data.unbound_state || 'not_installed');
     const useDc = dcWhy || (!!dc && (!u || Number(dc.dc_queries) > Number(u.total_hits) + Number(u.total_miss)));
@@ -2985,7 +3028,7 @@ function renderDnscrypt(data) {
         badg.className = 'badge ' + (st === 'monitor_off' || st === 'too_old' ? 'bg-secondary' : 'bg-danger') + ' me-2';
         return;
     }
-    setTxt('dc_total', dc.dc_queries); setTxt('dc_qps', `(${Number(dc.qps).toFixed(2)}/s)`);
+    setTxt('dc_total', dc.dc_queries); setTxt('dc_qps', `(${Number(dc.qps).toFixed(2)}/s)`); showSince('dc_since_hint', 'dc_total', dc, 'dnscrypt-proxy', dc.uptime);
     setTxt('dc_avg', Number(dc.dc_avg_ms).toFixed(2) + ' ms');
     if (dc.cache_enabled) {
         setTxt('dc_hm', `${dc.dc_hits} / ${dc.dc_miss}`); setTxt('dc_hit_pct', `(${Number(dc.ratio).toFixed(2)}%)`);
@@ -3314,6 +3357,10 @@ function renderSystemTab() {
     h += `<div class="add-row" style="margin:8px 0"><button class="mini-btn" ${busy ? 'disabled' : ''} onclick="runAction('check-update', {})">Check for updates</button>` +
          (o.update_available ? `<button class="btn-save" ${busy ? 'disabled' : ''} onclick="updatePhls()">Update to ${escHtml(o.latest)}</button>` : '') + '</div>';
     h += '<div class="set-note">Updates download the latest release from GitHub, check its checksum and reinstall PHLS; settings and history are kept. To uninstall, run <b>sudo phls uninstall</b> on the Pi.</div>';
+    h += `<div class="set-group">Unbound / dnscrypt-proxy totals</div>
+        <div class="set-note">Their own counters start again from zero when they restart or the machine reboots; PHLS keeps the totals on the cards across that.
+        This starts those totals from zero now. Their cache, settings and the history charts are not touched.</div>
+        <div class="add-row" style="margin:6px 0 10px"><button class="mini-btn" ${busy ? 'disabled' : ''} onclick="resetTotals()">Reset totals</button></div>`;
     h += `<div class="set-group" style="color: var(--acc-red)">Reset everything</div>
         <div class="set-note">Starts all statistics from zero. <b>This deletes data and cannot be undone.</b> Pi-hole is stopped and restarted, so <b>DNS stops for a few seconds</b>.
         ("Clear history" on the Profiles tab only resets the PHLS charts and does not touch Pi-hole.)</div>
@@ -3322,6 +3369,7 @@ function renderSystemTab() {
           <label style="display:block"><input type="checkbox" id="rsDevices"> Also delete <b>Pi-hole's devices list</b> (Network page): deletes Pi-hole's whole database file</label>
           <label style="display:block"><input type="checkbox" id="rsLogs" checked> Delete <b>Pi-hole's log files</b> (/var/log/pihole/pihole.log)</label>
           <label style="display:block"><input type="checkbox" id="rsUnbound" checked> <b>Restart Unbound</b>: empties its cache (lookups are slower for a while) and resets its counters</label>
+          <label style="display:block"><input type="checkbox" id="rsTotals" checked> Start the <b>Unbound / dnscrypt-proxy totals</b> from zero (PHLS keeps them across restarts)</label>
           <label style="display:block"><input type="checkbox" id="rsPhls" checked> Clear the <b>history graphs of all PHLS profiles</b></label>
         </div>
         <button class="btn-save" style="background: var(--acc-red)" ${busy ? 'disabled' : ''} onclick="resetEverything()">Reset…</button>`;
@@ -3332,7 +3380,7 @@ function clearProfile(p) {
     runAction('clear', { p });
 }
 function resetEverything() {
-    const map = { rsQueries: 'queries', rsDevices: 'devices', rsLogs: 'logs', rsUnbound: 'unbound', rsPhls: 'phls' };
+    const map = { rsQueries: 'queries', rsDevices: 'devices', rsLogs: 'logs', rsUnbound: 'unbound', rsTotals: 'totals', rsPhls: 'phls' };
     const picked = Object.keys(map).filter(id => $(id).checked);
     if (!picked.length) { setMsg('Nothing selected.', 'err'); return; }
     const lines = {
@@ -3340,6 +3388,7 @@ function resetEverything() {
         rsDevices: "- Pi-hole's whole database file, including the devices list (Network page)",
         rsLogs: "- Pi-hole's log files",
         rsUnbound: "- Unbound's cache and counters (Unbound restarts)",
+        rsTotals: "- the Unbound / dnscrypt-proxy totals kept by PHLS",
         rsPhls: "- the history graphs of all PHLS profiles"
     };
     const answer = prompt("This permanently deletes:\n" + picked.map(id => lines[id]).join("\n") +
@@ -3347,6 +3396,10 @@ function resetEverything() {
     if (answer === null) return;
     if (answer.trim() !== 'RESET') { setMsg('Not confirmed (you have to type RESET).', 'err'); return; }
     runAction('reset', { opts: picked.map(id => map[id]).join(','), confirm: 'RESET' });
+}
+function resetTotals() {
+    if (!confirm('Start the Unbound / dnscrypt-proxy totals from zero?\n\nOnly the totals on the cards are reset: their cache, settings and the history charts stay as they are.')) return;
+    runAction('reset-totals', {});
 }
 function deleteProfile(p) {
     if (!confirm(profType(p) === 'report' ? `Delete report profile "${p}" and its last report?` : `Delete profile "${p}" and its history?`)) return;

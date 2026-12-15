@@ -10,14 +10,15 @@
 #                             new dashboard profile, or (--report) a text-report profile
 #   sudo phls clear <profile|all> [--yes]               start the history graphs over
 #   sudo phls reset [--yes]   start everything from zero (Pi-hole's queries and logs, Unbound, PHLS)
+#   sudo phls reset-totals [--yes]   start the Unbound / dnscrypt-proxy totals from zero
 #   sudo phls set <profile> KEY=value ...              phls show <profile>
 #   sudo phls update          install the latest release (keeps settings and history)
 #   sudo phls uninstall
 # Internal: setup (used by the installer), apply (dashboard changes), check-update
 # Author: panoc - https://github.com/panoc/pihole-latency-stats - GPLv3
 # ==============================================================================
-PHLS_VERSION="5.2.2"
-PHLS_BUILD=""
+PHLS_VERSION="5.0.0"
+PHLS_BUILD="beta.22"
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 SELF_DIR="$(dirname "$SELF")"
@@ -369,7 +370,7 @@ do_actions() {
                 else write_action "$id" error "No profile '$prof'"; fi ;;
             reset)
                 local o2="" w
-                for w in ${opts//,/ }; do case "$w" in queries|devices|logs|unbound|phls) o2+="$w," ;; esac; done
+                for w in ${opts//,/ }; do case "$w" in queries|devices|logs|unbound|totals|phls) o2+="$w," ;; esac; done
                 if [ -z "$o2" ]; then write_action "$id" error "Nothing selected"
                 else
                     write_action "$id" running "Resetting (Pi-hole restarts, DNS stops for a few seconds)..."
@@ -381,6 +382,12 @@ do_actions() {
                     elif [ $rrc -eq 2 ]; then write_action "$id" done "Everything was reset. $msg."
                     else write_action "$id" error "$msg"; fi
                 fi ;;
+            reset-totals)
+                if reset_totals; then
+                    write_action "$id" running "Totals reset. Running a fresh analysis..."
+                    cmd_run all --quiet --wait
+                    write_action "$id" done "The Unbound / dnscrypt-proxy totals start from zero now."
+                else write_action "$id" error "Could not reset the totals"; fi ;;
             check-update)
                 if cmd_check_update; then
                     local lt; lt=$(sed -n 's/^s=//p' "$PHLS_LIB/latest_version" | head -n 1)
@@ -636,11 +643,23 @@ clear_profile() {
     flock -w 900 "/run/lock/phls_${p}.lock" rm -f "$PHLS_WEB/dash_$p.json" "$PHLS_WEB/dash_$p.h.json" "$PHLS_LIB/cache/phls_$p.db" "$PHLS_STATUS/run_$p.json"
 }
 
+# Unbound and dnscrypt-proxy totals are carried over their restarts by the engine ($PHLS_LIB/totals/<name>).
+# A reset leaves "reset=<now>": the next run counts from that moment.
+reset_totals() {
+    local d="$PHLS_LIB/totals" n now
+    mkdir -p "$d" || return 1
+    printf -v now '%(%s)T' -1
+    for n in unbound dnscrypt; do
+        flock -w 30 "$d/.lock" sh -c 'printf "reset=%s\n" "$1" > "$2.tmp" && mv -f "$2.tmp" "$2"' _ "$now" "$d/$n" || return 1
+    done
+}
+
 # reset_all <opts>: start everything from zero. opts = comma list of:
 #   queries  delete Pi-hole's stored queries (query log, long-term data)
 #   devices  delete Pi-hole's whole database file (also the devices list on the Network page)
 #   logs     delete Pi-hole's log files (/var/log/pihole/pihole.log*)
 #   unbound  restart Unbound (empties its cache and its counters)
+#   totals   start the Unbound / dnscrypt-proxy totals (kept across their restarts) from zero
 #   phls     clear the history of every PHLS profile
 # Pi-hole is stopped while its files are changed, so DNS is down for a few seconds.
 reset_all() {
@@ -662,6 +681,7 @@ reset_all() {
         [ "$ready" = true ] || { echo "Pi-hole restarted, but has not created its database yet - the next scheduled run will pick it up"; return 2; }
     fi
     [[ "$o" == *,unbound,* ]] && systemctl is-active --quiet unbound && systemctl restart unbound
+    [[ "$o" == *,totals,* ]] && reset_totals
     if [[ "$o" == *,phls,* ]]; then local p; for p in $(profiles); do clear_profile "$p" >/dev/null; done; fi
     [ $rc -eq 0 ] || { echo "Pi-hole's database could not be changed"; return 1; }
 }
@@ -746,12 +766,13 @@ cmd_reset() {
     need_root
     local opts=""
     say "${B}Reset everything${N}: start all statistics from zero. This cannot be undone."
-    if [ "$ASSUME_YES" = true ]; then opts="queries,logs,unbound,phls"
+    if [ "$ASSUME_YES" = true ]; then opts="queries,logs,unbound,totals,phls"
     else
         ask_yn "Delete Pi-hole's stored queries (its query log and long-term data)?" Y && opts+="queries,"
         ask_yn "Also delete Pi-hole's devices list (Network page)? This deletes its whole database file." N && opts+="devices,"
         ask_yn "Delete Pi-hole's log files?" Y && opts+="logs,"
         command -v unbound-control >/dev/null 2>&1 && ask_yn "Restart Unbound (empties its cache and counters)?" Y && opts+="unbound,"
+        ask_yn "Start the Unbound / dnscrypt-proxy totals from zero (they are kept across restarts)?" Y && opts+="totals,"
         ask_yn "Clear the history graphs of all PHLS profiles?" Y && opts+="phls,"
         [ -n "$opts" ] || { say "Nothing selected."; return 0; }
         say "${Y}DNS stops for a few seconds while Pi-hole restarts.${N}"
@@ -761,6 +782,16 @@ cmd_reset() {
     [ $rrc -eq 2 ] && { ok "Reset done. $why."; return 0; }
     [ $rrc -eq 0 ] || die "$why"
     ok "Reset done. Running a fresh analysis..."
+    cmd_run all --quiet --wait && ok "Done."
+}
+
+cmd_reset_totals() {
+    need_root
+    if [ "$ASSUME_YES" != true ]; then
+        ask_yn "Start the Unbound / dnscrypt-proxy totals from zero? (Their cache and settings are not touched.)" N || return 0
+    fi
+    reset_totals || die "Could not reset the totals"
+    ok "Totals reset. Running a fresh analysis..."
     cmd_run all --quiet --wait && ok "Done."
 }
 
@@ -1296,7 +1327,7 @@ cmd_menu() {
 }
 
 usage() {
-    sed -n '3,15p' "$SELF" | sed 's/^# \{0,1\}//'
+    sed -n '3,16p' "$SELF" | sed 's/^# \{0,1\}//'
 }
 
 # ------------------------------------------------------------------------------
@@ -1316,6 +1347,7 @@ case "$CMD" in
     delete|remove) cmd_delete "$@" ;;
     clear)         cmd_clear "$@" ;;
     reset)         cmd_reset ;;
+    reset-totals)  cmd_reset_totals ;;
     logs|log)      cmd_logs "$@" ;;
     url)           dash_url && echo || die "No dashboard installed." ;;
     update)        cmd_update "$@" ;;

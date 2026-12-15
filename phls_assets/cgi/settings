@@ -244,7 +244,7 @@ do_action() {
                 [ -e "$stamp" ] && [ $(( $(date +%s) - $(stat -c %Y "$stamp") )) -lt 60 ] && fail 429 "'$p' was started less than a minute ago"
                 noauth=true
             fi ;;
-        check-update|update) p="" ;;
+        check-update|update|reset-totals) p="" ;;
         reset)
             p=""
             [ "${F[confirm]}" = "RESET" ] || fail 400 'Type RESET to confirm'
@@ -328,7 +328,7 @@ case "$REQUEST_METHOD" in
         parse_pairs "$body"
         case "${F[action]}" in
             save) save_settings ;;
-            add|delete|run|clear|reset|update|check-update) do_action "${F[action]}" ;;
+            add|delete|run|clear|reset|reset-totals|update|check-update) do_action "${F[action]}" ;;
             *) fail 400 "Unknown action" ;;
         esac
         ;;

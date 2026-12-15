@@ -48,7 +48,8 @@ It shows the status and a menu:
 | `sudo phls add <name> --domains youtube.com,googlevideo.com` | Adds a profile for those domains (forms: see [Domains](USAGE.md#domains)). |
 | `sudo phls delete <profile>` | Deletes a profile and its history (asks first). |
 | `sudo phls clear <profile\|all>` | Starts the history charts over. Pi-hole's data is not touched. Add `--yes` to skip the question. |
-| `sudo phls reset` | **Reset everything**: Pi-hole's stored queries and logs, Unbound's cache and counters, and all PHLS history. It asks about each part. `--yes` takes the defaults without asking. See [the User Guide](USAGE.md#9-starting-over-clear-history-and-reset-everything). |
+| `sudo phls reset-totals` | Starts the Unbound / dnscrypt-proxy totals (kept across their restarts) from zero. Nothing else is touched. Add `--yes` to skip the question. |
+| `sudo phls reset` | **Reset everything**: Pi-hole's stored queries and logs, Unbound's cache and counters, the Unbound / dnscrypt-proxy totals, and all PHLS history. It asks about each part. `--yes` takes the defaults without asking. See [the User Guide](USAGE.md#9-starting-over-clear-history-and-reset-everything). |
 | `sudo phls logs [profile]` | The last log lines of a profile's runs. |
 | `sudo phls check-update` | Checks GitHub for a new release now (it also runs daily by itself). |
 | `sudo phls update` | Downloads the latest release, checks it, and reinstalls. Settings and history are kept. |

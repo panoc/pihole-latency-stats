@@ -62,7 +62,7 @@ Open `http://<your-pi-ip>:8080/` in a browser. If you don't remember the address
 - **Pi-hole (global) latency distribution:** every answered query, grouped into your speed tiers. Use the buttons **12H · 24H · 7D · 30D · All Time · Custom** to pick the time range.
 - **Pi-hole (upstream) latency distribution:** only the queries that Pi-hole sent to an upstream server. With more than one upstream server you get a **server selector** in its header; see [section 7](#7-upstream-statistics).
 - **Upstream servers:** the Pi-hole upstream history (*ms*), and with more than one upstream server a comparison table above it; see [section 7](#7-upstream-statistics).
-- **Unbound - upstream/root latency distribution:** how long Unbound took for its own lookups. Use **12H · 24H · 7D · 30D · Custom · Since start** to pick the time range. *Since start* is everything since Unbound last started. The other ranges are built from the history (recorded from PHLS 5.1 on), so they work even across Unbound restarts.
+- **Unbound - upstream/root latency distribution:** how long Unbound took for its own lookups. Use **12H · 24H · 7D · 30D · Custom · All** to pick the time range. *All* is everything since PHLS began counting, kept across Unbound restarts (see [Totals across restarts](#totals-across-restarts)). The other ranges are built from the history (recorded from PHLS 5.1 on), so they work across Unbound restarts too.
 - **Unbound:** Unbound's cache hit rate, and the **Unbound cache** chart: a drop-down picks cached items, memory in MB, or memory as a % of its limit (the limit as set now). If there is nothing to show, the card says why, e.g. *Not installed* or *Not used*; see [section 8](#8-unbound-and-dnscrypt-proxy).
 - **History charts:** one point per analysis, for Pi-hole, upstream and Unbound. The *(ms)* charts have **two drop-downs** next to their legend: pick the two values to draw (Average, Median, 95th %, Std Dev, or None for just one). **Unbound upstream (ms)** shows Unbound's own lookups: the average is exact, the median, 95th % and std dev are estimated from Unbound's latency buckets. The **cache hit rate** charts show each run's hit rate on a 0–100% scale.
 
@@ -346,9 +346,21 @@ Then run `sudo systemctl restart unbound`. `extended-statistics: yes` is also ne
 | **Error** | Unbound didn't answer: see *What Unbound needs* above. |
 | **Not shown** | The profile has Domains set; see [Domains](#domains). |
 
+#### Totals across restarts
+
+*New in 5.3.* Unbound's and dnscrypt-proxy's own counters start again from zero whenever they restart or the machine reboots. PHLS keeps the totals on their cards across that: at every run it reads the counters, and when they went down (a restart) it keeps what was counted before and adds the new ones on top.
+
+- Next to **Total Queries**, a grey *since 12-10 09:12* shows when counting began; hover (or tap) for the full date and the resolver's own uptime.
+- On the first run after updating, counting starts from when Unbound (or dnscrypt-proxy) last started, so nothing is lost.
+- The queries between PHLS's last run and a restart are not counted (at most one run interval).
+- What carries over: queries, hits, misses, prefetch, stale answers, answer codes, DNSSEC, the health counters (the peak waiting is the highest since counting began), the *All* range of the Unbound distribution and its average. For dnscrypt-proxy: queries, cache hits and misses, blocked, and its average response time. Cache memory and items, queries per second and uptime are always the current ones.
+- The **Since start** option on the *Unbound upstream (ms)* and *dnscrypt-proxy (ms)* charts stays the resolver's own average since it last started, as before.
+
+To start the totals from zero: **⚙ Manage → PHLS → Reset totals**, or `sudo phls reset-totals`. Their cache, settings and the history charts are not touched. **Reset everything** (section 9) includes it too.
+
 #### Unbound's own counters
 
-Hits, misses and prefetch are Unbound's own totals **since Unbound last started**. They include everything Unbound answered, for example Pi-hole's DNSSEC lookups too, so the hit rate there is usually higher than the "answered from its own cache" figure on the upstream card. Both are correct; they measure different things.
+Hits, misses and prefetch come from Unbound's own counters (kept across restarts, see above). They include everything Unbound answered, for example Pi-hole's DNSSEC lookups too, so the hit rate there is usually higher than the "answered from its own cache" figure on the upstream card. Both are correct; they measure different things.
 
 > ⚠️ **Hits and prefetch stuck at 0?** Check `serve-expired-client-timeout` in your Unbound configuration. If it is above 0, Unbound counts **every** reply as a cache miss, even when it answered from its cache. Since Unbound 1.22 the default is 1800, so you have to set it to 0 yourself:
 > ```
@@ -360,7 +372,7 @@ Hits, misses and prefetch are Unbound's own totals **since Unbound last started*
 
 #### Stale answers, SERVFAIL and health
 
-*New in 5.2.* Under prefetch, the overview shows three more lines, also since Unbound last started:
+*New in 5.2.* Under prefetch, the overview shows three more lines, counted the same way:
 
 - **Stale Answers:** answers served from **expired** cache (`serve-expired`). The client gets them instantly and Unbound refreshes the record in the background. A high share is normal with `serve-expired: yes`: it is why Unbound looks so fast to Pi-hole. With `serve-expired-client-timeout: 0` these are part of the hits, so *hits minus stale* are the fresh hits. The **cache hit rate** chart draws them per run as a second series, **Stale**.
 - **SERVFAIL:** answers Unbound couldn't get: upstream down or timing out, or a DNSSEC failure. Amber from 1%, red from 5%. Next to it: NXDOMAIN (name doesn't exist) and REFUSED counts.
@@ -400,7 +412,7 @@ Then run `sudo systemctl restart dnscrypt-proxy`. Any address and port work, and
 - **History charts:** dnscrypt-proxy's average response in each run, and its cache hit rate in each run (0–100%, only when its cache is on).
 - **Upstream card:** the server shows as `127.0.0.1#5053 (dnscrypt-proxy)`. With its cache on, its cache answers are kept apart like Unbound's, using the *Local cache limit*.
 
-dnscrypt-proxy's numbers are its own totals **since it last started**, as with Unbound. That includes the resolver averages and the boxes made from them. The history chart is different: PHLS works out the average of just the queries answered since the previous run.
+dnscrypt-proxy's queries, cache hits / misses, blocked and average response are kept **across its restarts**, like Unbound's (see [Totals across restarts](#totals-across-restarts)). The resolver table, its averages and the boxes made from them are dnscrypt-proxy's own figures **since it last started**. The history chart is different: PHLS works out the average of just the queries answered since the previous run.
 
 The resolver statuses are dnscrypt-proxy's own: **healthy** (97%+ of its queries succeed), **degraded** (90–97%), **failing** (under 90%), **stale** (used, but not in the last 5 minutes), **warming** and **idle** (no recent queries; dnscrypt-proxy resets a resolver's recent count when it gives it a new chance). A resolver's *recent queries* can be 0 while it still has an average from earlier. Reports (e.g. `sudo /opt/phls/pihole_stats.sh`) show the same numbers: in the right-hand column when there is no Unbound, otherwise in a section of their own.
 
@@ -427,6 +439,12 @@ Like Unbound's, dnscrypt-proxy's stats are left out when the *Local resolver sta
 
 Clears that profile's **history charts** and starts them again from now. Pi-hole's data is **not touched**, so the 24h / 7d / 30d numbers still include older queries until they age out.
 
+### Reset totals
+
+**⚙ Manage → PHLS → Reset totals**, or `sudo phls reset-totals`.
+
+Starts the Unbound / dnscrypt-proxy totals on the cards from zero (they are kept across restarts, see [Totals across restarts](#totals-across-restarts)). Nothing else is touched.
+
 ### Reset everything
 
 **⚙ Manage → PHLS → Reset everything**, or `sudo phls reset`.
@@ -437,6 +455,7 @@ Starts **all** statistics from zero, the same as wiping Pi-hole's data by hand. 
 - ☐ **Pi-hole's devices list** (Network page): this deletes Pi-hole's whole database file.
 - ☑ **Pi-hole's log files** (`/var/log/pihole/pihole.log*`).
 - ☑ **Restart Unbound**: empties its cache (lookups are slower for a while) and resets its counters.
+- ☑ **The Unbound / dnscrypt-proxy totals** kept by PHLS across restarts (*new in 5.3*).
 - ☑ **The history charts of all PHLS profiles.**
 
 > ⚠️ **This permanently deletes data and cannot be undone.** Pi-hole is stopped and started again, so **DNS stops for a few seconds**. The dashboard lists exactly what will be deleted and asks you to type `RESET`, plus your Pi-hole password.

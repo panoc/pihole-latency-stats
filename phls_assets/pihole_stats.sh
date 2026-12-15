@@ -22,7 +22,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 
-VERSION="v5.2.2"
+VERSION="v5.0.0"
 UPSTREAM_DIST_MIN_CUTOFF="4"  # Minimum latency (ms) for the Upstream Graph
 UPSTREAM_TIERS=""             # Upstream distribution tiers (ms, comma-separated); empty = the Unbound ranges
 UPDATE_MSG=""
@@ -1079,6 +1079,7 @@ collect_unbound_async() {
             for (i = 1; i <= 9; i++) { b[i] += 0; printf "H_B%d=\"%.0f\"; ", i, b[i] } ; printf "\n"
             # exact average of its lookups (ms), how many, and its uptime: lets history work out each run on its own
             printf "U_REC_AVG=\"%.4f\"; U_REC_N=\"%.0f\"; U_UP=\"%.0f\"\n", v("total.recursion.time.avg") * 1000, v("total.num.recursivereplies"), v("time.up")
+            printf "U_RECSUM=\"%.0f\"\n", v("total.recursion.time.avg") * 1000000 * v("total.num.recursivereplies")   # all lookup times added up (us)
             # answers served from expired cache (serve-expired), answer codes, DNSSEC, and signs of trouble
             printf "U_EXP=\"%s\"\n", h("total.num.expired")
             printf "U_RC_NOERR=\"%s\"; U_RC_NXD=\"%s\"; U_RC_SF=\"%s\"; U_RC_REF=\"%s\"; U_RC_NODATA=\"%s\"\n", h("num.answer.rcode.NOERROR"), h("num.answer.rcode.NXDOMAIN"), h("num.answer.rcode.SERVFAIL"), h("num.answer.rcode.REFUSED"), h("num.answer.rcode.nodata")
@@ -1197,6 +1198,7 @@ collect_dnscrypt_async() {
             ce = (v["cache_stats.enabled"] == "false") ? "false" : "true"
             printf "DC_STATE=\"active\"; DC_TOTAL=\"%.0f\"; DC_QPS=\"%.2f\"; DC_UPTIME=\"%.0f\"; DC_AVG=\"%.2f\"\n", num(v["total_queries"]), num(v["queries_per_second"]), num(v["uptime_seconds"]), num(v["avg_response_time"])
             printf "DC_BLOCKED=\"%.0f\"; DC_AVGRAW=\"%.6f\"\n", num(v["blocked_queries"]), num(v["avg_response_time"])
+            printf "DC_AVGSUM=\"%.0f\"\n", num(v["avg_response_time"]) * 1000 * num(v["total_queries"])   # all response times added up (us)
             printf "DC_HITS=\"%.0f\"; DC_MISS=\"%.0f\"; DC_RATIO=\"%.2f\"; DC_CACHE=\"%s\"; DC_ENTRIES=\"%.0f\"; DC_CAP=\"%.0f\"\n", h, m, (h + m > 0 ? h * 100 / (h + m) : 0), ce, num(v["cache_stats.entries"]), (num(v["cache_stats.capacity"]) > 0 ? num(v["cache_stats.capacity"]) : num(v["cache_stats.configured_size"]))
             js = ""
             for (k = 0; ("resolver_health." k ".name") in v; k++) {
@@ -1228,6 +1230,96 @@ collect_dnscrypt_async() {
     rm -f "$body"
     [ -s "$out" ] || printf 'DC_STATE="error"\n' > "$out"
 }
+# --- Totals that survive restarts of Unbound and dnscrypt-proxy ---
+# Their counters start again from 0 when they restart (or the machine reboots). PHLS keeps one small file
+# per resolver ($PHLS_STATE_DIR/totals/<name>) with its last reading and what its earlier runs added up to,
+# so the cards can show totals since PHLS began counting. History keeps using the raw counters.
+# A restart = its uptime went down, or a counter went down. "phls reset-totals" leaves "reset=<time>" in
+# the file: counting starts again from that moment.
+# carry_totals <name> <prefix> <uptime> "<peak keys>" key=value ...
+#   sets <prefix>since (time counting began) and <prefix><key> (empty when unknown). Peak keys keep the highest value.
+carry_totals() {
+    local name="$1" pre="$2" up="$3" peaks=" $4 "; shift 4
+    local dir="$PHLS_STATE_DIR/totals" f k v kv t now lockfd=""
+    printf -v "${pre}since" '%s' ""
+    for kv in "$@"; do printf -v "$pre${kv%%=*}" '%s' ""; done
+    [ -n "$PHLS_STATE_DIR" ] && mkdir -p "$dir" 2>/dev/null && [ -w "$dir" ] || return 0
+    f="$dir/$name"
+    # profiles can run at the same moment: one at a time
+    if command -v flock >/dev/null 2>&1 && exec {lockfd}>>"$dir/.lock"; then flock -w 10 "$lockfd" 2>/dev/null; fi
+    local -A last=() base=()
+    local since="" lup="" reset="" restart=false
+    if [ -r "$f" ]; then
+        while IFS='=' read -r k v; do
+            case "$k" in
+                since) since=$v ;; up) lup=$v ;; reset) reset=$v ;;
+                last_*) [[ "$v" =~ ^-?[0-9]+$ ]] && last[${k#last_}]=$v ;;
+                base_*) [[ "$v" =~ ^-?[0-9]+$ ]] && base[${k#base_}]=$v ;;
+            esac
+        done < "$f"
+    fi
+    printf -v now '%(%s)T' -1
+    [[ "$up" =~ ^[0-9]+$ ]] || up=0
+    if [[ "$reset" =~ ^[0-9]+$ ]]; then
+        # reset: from now on count only what is new
+        since=$reset; last=(); base=()
+        for kv in "$@"; do k=${kv%%=*}; v=${kv#*=}; [[ "$v" =~ ^[0-9]+$ ]] || continue
+            last[$k]=$v; [[ "$peaks" == *" $k "* ]] && base[$k]=0 || base[$k]=$((-v)); done
+    elif ! [[ "$since" =~ ^[0-9]+$ ]]; then
+        since=$((now - up)); last=(); base=()          # first reading: count from when the resolver started
+    else
+        [[ "$lup" =~ ^[0-9]+$ ]] && [ "$up" -lt "$lup" ] && restart=true
+        for kv in "$@"; do k=${kv%%=*}; v=${kv#*=}
+            [[ "$v" =~ ^[0-9]+$ ]] && [[ "$peaks" != *" $k "* ]] && [ -n "${last[$k]}" ] && [ "$v" -lt "${last[$k]}" ] && restart=true
+        done
+        if [ "$restart" = true ]; then          # its earlier run ended at the last reading: keep that
+            for k in "${!last[@]}"; do
+                if [[ "$peaks" == *" $k "* ]]; then [ "${last[$k]}" -gt "${base[$k]:-0}" ] && base[$k]=${last[$k]}
+                else base[$k]=$(( ${base[$k]:-0} + last[$k] )); fi
+            done
+        fi
+    fi
+    for kv in "$@"; do
+        k=${kv%%=*}; v=${kv#*=}
+        [[ "$v" =~ ^[0-9]+$ ]] || continue
+        last[$k]=$v
+        if [[ "$peaks" == *" $k "* ]]; then t=${base[$k]:-0}; [ "$v" -gt "$t" ] && t=$v
+        else t=$(( ${base[$k]:-0} + v )); [ "$t" -lt 0 ] && t=0; fi
+        printf -v "$pre$k" '%s' "$t"
+    done
+    printf -v "${pre}since" '%s' "$since"
+    local out="since=$since"$'\n'"up=$up"$'\n'
+    for k in "${!last[@]}"; do out+="last_$k=${last[$k]}"$'\n'; done
+    for k in "${!base[@]}"; do out+="base_$k=${base[$k]}"$'\n'; done
+    printf '%s' "$out" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"
+    [ -n "$lockfd" ] && exec {lockfd}>&-
+    return 0
+}
+
+# ', "totals": {...}' for the JSON: the carried totals, under names of their own (the history reads the raw ones)
+tj() { [ -n "$1" ] && echo "$1" || echo null; }   # a total, or null when not known
+totals_json_unbound() {
+    [ -n "$TU_since" ] && [ -n "$TU_hits" ] || return 0
+    local d=null x n=0 rec=null hist=""
+    for x in "$TU_exc" "$TU_ovw" "$TU_tout" "$TU_disc"; do [ -n "$x" ] && { n=1; d=$(( ${d/null/0} + x )); }; done
+    if [ -n "$TU_recsum" ] && [ -n "$TU_recn" ] && [ "$TU_recn" -gt 0 ]; then
+        x=$(( TU_recsum / TU_recn )); printf -v rec '%d.%03d' $((x / 1000)) $((x % 1000))   # us -> ms
+    fi
+    for x in 1 2 3 4 5 6 7 8 9; do n="TU_b$x"; hist+="${hist:+, }${!n:-0}"; done
+    printf ', "totals": {"since": %s, "hits": %s, "miss": %s, "prefetch": %s, "stale": %s' "$TU_since" "$TU_hits" "$(tj "$TU_miss")" "$(tj "$TU_pre")" "$(tj "$TU_exp")"
+    if [ -n "$TU_sf" ]; then printf ', "rc": {"noerror": %s, "nxdomain": %s, "sf": %s, "refused": %s, "nodata": %s}' "$(tj "$TU_noerr")" "$(tj "$TU_nxd")" "$TU_sf" "$(tj "$TU_ref")" "$(tj "$TU_nodata")"; else printf ', "rc": null'; fi
+    printf ', "dnssec": {"secure": %s, "bogus": %s}' "$(tj "$TU_sec")" "$(tj "$TU_bog")"
+    printf ', "health": {"rl_max": %s, "exceeded": %s, "overwritten": %s, "timed_out": %s, "discard_timeout": %s, "unwanted": %s, "dropped": %s}' \
+        "$(tj "$TU_rlmax")" "$(tj "$TU_exc")" "$(tj "$TU_ovw")" "$(tj "$TU_tout")" "$(tj "$TU_disc")" "$(tj "$TU_unw")" "$d"
+    printf ', "hist": [%s], "rec_avg": %s}' "$hist" "$rec"
+}
+totals_json_dnscrypt() {
+    [ -n "$TD_since" ] && [ -n "$TD_q" ] || return 0
+    local a=null x
+    if [ -n "$TD_avgsum" ] && [ "$TD_q" -gt 0 ]; then x=$(( TD_avgsum / TD_q )); printf -v a '%d.%03d' $((x / 1000)) $((x % 1000)); fi
+    printf ', "totals": {"since": %s, "queries": %s, "hits": %s, "miss": %s, "blocked": %s, "avg_ms": %s}' "$TD_since" "$TD_q" "$(tj "$TD_hits")" "$(tj "$TD_miss")" "$(tj "$TD_blk")" "$a"
+}
+
 load_dnscrypt_results() {
     [ -n "$PID_DC" ] && wait "$PID_DC" 2>/dev/null
     DC_STATE="not_installed"; DC_TOTAL=0; DC_QPS=0; DC_UPTIME=0; DC_AVG=0; DC_HITS=0; DC_MISS=0; DC_RATIO=0; DC_CACHE=false; DC_ENTRIES=0; DC_CAP=0; DC_RES="[]"; DC_VER=""; DC_BLOCKED=0; DC_AVGRAW=0; DC_GRP="{}"; DC_FAST_NAME=""; DC_FAST_MS=""; DC_SLOW_NAME=""; DC_SLOW_MS=""; DC_WAVG=""
@@ -1237,6 +1329,15 @@ load_dnscrypt_results() {
     fi
     [ -s "$WORK_DIR/dnscrypt.res" ] && { DC_RES=$(< "$WORK_DIR/dnscrypt.res"); rm -f "$WORK_DIR/dnscrypt.res"; }
     HAS_DC=false; [ "$DC_STATE" = active ] && HAS_DC=true
+    if [ "$HAS_DC" = true ]; then
+        carry_totals dnscrypt TD_ "$DC_UPTIME" "" q="$DC_TOTAL" hits="$DC_HITS" miss="$DC_MISS" blk="$DC_BLOCKED" avgsum="${DC_AVGSUM:-}"
+        # text report: show the totals (the dashboard gets them next to the raw counters, which its history needs)
+        if [ "$DASH_MODE" = false ] && [ -n "$TD_since" ] && [ -n "$TD_q" ]; then
+            DC_TOTAL=$TD_q; DC_HITS=${TD_hits:-$DC_HITS}; DC_MISS=${TD_miss:-$DC_MISS}; DC_BLOCKED=${TD_blk:-$DC_BLOCKED}
+            [ $((DC_HITS + DC_MISS)) -gt 0 ] && DC_RATIO=$(awk -v h="$DC_HITS" -v m="$DC_MISS" 'BEGIN { printf "%.2f", h * 100 / (h + m) }')
+            [ -n "$TD_avgsum" ] && [ "$TD_q" -gt 0 ] && DC_AVG=$(awk -v s="$TD_avgsum" -v n="$TD_q" 'BEGIN { printf "%.2f", s / n / 1000 }')
+        fi
+    fi
     return 0
 }
 
@@ -1261,6 +1362,24 @@ load_unbound_results() {
     U_RLMAX=null; U_RLEXC=null; U_RLOVW=null; U_TOUT=null; U_DISC=null; U_UNW=null
     if [ -f "$WORK_DIR/unbound.vars" ]; then source "$WORK_DIR/unbound.vars"; rm -f "$WORK_DIR/unbound.vars"; fi
     [ -z "$U_STATE" ] && { [ "$HAS_UNBOUND" = "true" ] && U_STATE="active" || U_STATE="not_installed"; }
+    if [ "$HAS_UNBOUND" = "true" ]; then
+        carry_totals unbound TU_ "$U_UP" "rlmax" hits="$U_HITS" miss="$U_MISS" pre="$U_PRE" exp="$U_EXP" \
+            noerr="$U_RC_NOERR" nxd="$U_RC_NXD" sf="$U_RC_SF" ref="$U_RC_REF" nodata="$U_RC_NODATA" sec="$U_SECURE" bog="$U_BOGUS" \
+            exc="$U_RLEXC" ovw="$U_RLOVW" tout="$U_TOUT" disc="$U_DISC" unw="$U_UNW" rlmax="$U_RLMAX" \
+            b1="$H_B1" b2="$H_B2" b3="$H_B3" b4="$H_B4" b5="$H_B5" b6="$H_B6" b7="$H_B7" b8="$H_B8" b9="$H_B9" recsum="${U_RECSUM:-}" recn="$U_REC_N"
+        # text report: show the totals (the dashboard gets them next to the raw counters, which its history needs)
+        if [ "$DASH_MODE" = false ] && [ -n "$TU_since" ] && [ -n "$TU_hits" ]; then
+            U_HITS=$TU_hits; U_MISS=${TU_miss:-$U_MISS}; U_PRE=${TU_pre:-$U_PRE}; U_TOTAL=$((U_HITS + U_MISS))
+            [ "$U_EXP" != null ] && U_EXP=${TU_exp:-$U_EXP}
+            [ "$U_RC_SF" != null ] && U_RC_SF=${TU_sf:-$U_RC_SF}
+            [ "$U_BOGUS" != null ] && U_BOGUS=${TU_bog:-$U_BOGUS}
+            [ "$U_RLMAX" != null ] && U_RLMAX=${TU_rlmax:-$U_RLMAX}
+            local _x; for _x in RLEXC:exc RLOVW:ovw TOUT:tout DISC:disc; do
+                local _vn="U_${_x%%:*}" _tn="TU_${_x#*:}"
+                [ "${!_vn}" != null ] && [ -n "${!_tn}" ] && printf -v "$_vn" '%s' "${!_tn}"
+            done
+        fi
+    fi
     local _k _v
     while IFS='=' read -r _k _v; do [ -n "$_k" ] && printf -v "$_k" '%s' "$_v"; done < <(
         awk -v t="${U_TOTAL:-0}" -v h="${U_HITS:-0}" -v m="${U_MISS:-0}" -v p="${U_PRE:-0}" \
@@ -2122,6 +2241,7 @@ print_text_report() {
         R_LINES+=("Server Status : $U_STATUS")
         if [[ "$U_STATUS" != *"Error"* ]]; then
             R_LINES+=("Config File   : /etc/unbound/unbound.conf")
+            if [ -n "$TU_since" ]; then local _since; printf -v _since '%(%Y-%m-%d %H:%M)T' "$TU_since"; R_LINES+=("Counting since: $_since"); fi
             R_LINES+=("---------------------------------------------") 
             R_LINES+=("Total Queries : $U_TOTAL")
             R_LINES+=("Cache Hits    : $U_HITS ($U_PCT_HIT%)")
@@ -2134,7 +2254,7 @@ print_text_report() {
             R_LINES+=("Msg Cache   : ${U_MB_MSG}MB / ${U_MB_LIM_MSG}MB  ($U_PCT_MEM_MSG%)")
             R_LINES+=("RRset Cache : ${U_MB_RR}MB / ${U_MB_LIM_RR}MB ($U_PCT_MEM_RR%)")
             if [ "$ENABLE_UCC" = true ]; then R_LINES+=("----- Cache Item Count (Msg / RRset) ------"); R_LINES+=("Items       : $UCC_MSG / $UCC_RR"); fi
-            R_LINES+=("------- Unbound Latency (Cumulative) --------")
+            R_LINES+=("--- Unbound Latency (since Unbound start) ---")
             R_LINES+=("Average: $U_AVG_F ms")
             R_LINES+=("Std Dev: ${U_STD:-0.00} ms")
             R_LINES+=("Median : $U_MED_F ms")
@@ -2224,6 +2344,7 @@ dnscrypt_lines() {
     local up="$(( DC_UPTIME / 3600 ))h $(( DC_UPTIME % 3600 / 60 ))m"
     if [ "$1" = short ]; then
         echo "Queries      : $DC_TOTAL ($DC_QPS/s)"
+        [ -n "$TD_since" ] && printf 'Counting from: %(%Y-%m-%d %H:%M)T\n' "$TD_since"
         echo "Uptime       : $up"
         echo "Avg Response : $DC_AVG ms"
         if [ "$DC_CACHE" = true ]; then
@@ -2239,6 +2360,7 @@ dnscrypt_lines() {
         echo "------------------ Resolvers ----------------"
     else
         echo "Queries        : $DC_TOTAL  ($DC_QPS per second, up $up)"
+        [ -n "$TD_since" ] && printf 'Counting since : %(%Y-%m-%d %H:%M)T (totals carry over restarts)\n' "$TD_since"
         echo "Avg Response   : $DC_AVG ms"
         if [ "$DC_CACHE" = true ]; then echo "Cache          : $DC_HITS hits / $DC_MISS misses ($DC_RATIO%), $DC_ENTRIES of $DC_CAP entries"
         else echo "Cache          : off"; fi
@@ -2315,12 +2437,12 @@ print_json_report() {
         U_JSON="$U_JSON, \"dnssec\": {\"secure\": ${U_SECURE:-null}, \"bogus\": ${U_BOGUS:-null}}"
         U_JSON="$U_JSON, \"health\": {\"rl_max\": ${U_RLMAX:-null}, \"exceeded\": ${U_RLEXC:-null}, \"overwritten\": ${U_RLOVW:-null}, \"timed_out\": ${U_TOUT:-null}, \"discard_timeout\": ${U_DISC:-null}, \"unwanted\": ${U_UNW:-null}, \"dropped\": ${U_DROPPED:-0}}"
         if [ "$((H_B1 + H_B2 + H_B3 + H_B4 + H_B5 + H_B6 + H_B7 + H_B8 + H_B9))" -gt 0 ]; then H_JSON=", \"histogram\": {\"b1\": $H_B1, \"b2\": $H_B2, \"b3\": $H_B3, \"b4\": $H_B4, \"b5\": $H_B5, \"b6\": $H_B6, \"b7\": $H_B7, \"b8\": $H_B8, \"b9\": $H_B9 }"; U_JSON="$U_JSON$H_JSON"; fi
-        U_JSON="$U_JSON}"; JSTR="$JSTR$U_JSON"
+        U_JSON="$U_JSON$(totals_json_unbound)}"; JSTR="$JSTR$U_JSON"
     else JSTR="${JSTR}null"; fi
     
     JSTR="$JSTR, \"dnscrypt_state\": \"${DC_STATE:-not_installed}\", \"dnscrypt_version\": \"${DC_VER}\", \"dnscrypt\": "
     if [ "$HAS_DC" = true ]; then
-        JSTR="$JSTR{\"dc_queries\": $DC_TOTAL, \"qps\": $DC_QPS, \"uptime\": $DC_UPTIME, \"dc_avg_ms\": $DC_AVG, \"dc_hits\": $DC_HITS, \"dc_miss\": $DC_MISS, \"ratio\": $DC_RATIO, \"cache_enabled\": $DC_CACHE, \"entries\": $DC_ENTRIES, \"capacity\": $DC_CAP, \"blocked\": ${DC_BLOCKED:-0}, \"dc_avg_raw\": ${DC_AVGRAW:-0}, \"groups\": ${DC_GRP}, \"fastest\": $([ -n "$DC_FAST_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_FAST_NAME" "$DC_FAST_MS" || echo null), \"slowest\": $([ -n "$DC_SLOW_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_SLOW_NAME" "$DC_SLOW_MS" || echo null), \"weighted_avg\": ${DC_WAVG:-null}, \"resolvers\": ${DC_RES:-[]}}"
+        JSTR="$JSTR{\"dc_queries\": $DC_TOTAL, \"qps\": $DC_QPS, \"uptime\": $DC_UPTIME, \"dc_avg_ms\": $DC_AVG, \"dc_hits\": $DC_HITS, \"dc_miss\": $DC_MISS, \"ratio\": $DC_RATIO, \"cache_enabled\": $DC_CACHE, \"entries\": $DC_ENTRIES, \"capacity\": $DC_CAP, \"blocked\": ${DC_BLOCKED:-0}, \"dc_avg_raw\": ${DC_AVGRAW:-0}, \"groups\": ${DC_GRP}, \"fastest\": $([ -n "$DC_FAST_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_FAST_NAME" "$DC_FAST_MS" || echo null), \"slowest\": $([ -n "$DC_SLOW_NAME" ] && printf '{"name":"%s","ms":%s}' "$DC_SLOW_NAME" "$DC_SLOW_MS" || echo null), \"weighted_avg\": ${DC_WAVG:-null}, \"resolvers\": ${DC_RES:-[]}$(totals_json_dnscrypt)}"
     else JSTR="${JSTR}null"; fi
     JSTR="$JSTR}"; echo "$JSTR"
 }
