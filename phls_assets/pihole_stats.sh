@@ -22,7 +22,7 @@
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 # ==============================================================================
 
-VERSION="v5.3.0"
+VERSION="v5.0.0"
 UPSTREAM_DIST_MIN_CUTOFF="4"  # Minimum latency (ms) for the Upstream Graph
 UPSTREAM_TIERS=""             # Upstream distribution tiers (ms, comma-separated); empty = the Unbound ranges
 UPDATE_MSG=""
@@ -1230,16 +1230,57 @@ collect_dnscrypt_async() {
     rm -f "$body"
     [ -s "$out" ] || printf 'DC_STATE="error"\n' > "$out"
 }
+# --- Internet outages, recorded by phls-netcheck in $PHLS_STATE_DIR/outages ("S <start>" / "E <end>") ---
+# OUT_S / OUT_E: the windows (an outage still going on ends now). Read once per run.
+OUT_S=(); OUT_E=(); OUT_READ=false
+read_outages() {
+    [ "$OUT_READ" = true ] && return 0
+    OUT_READ=true
+    local f="$PHLS_STATE_DIR/outages" a b st="" now
+    [ -r "$f" ] || return 0
+    printf -v now '%(%s)T' -1
+    while read -r a b; do
+        [[ "$b" =~ ^[0-9]+$ ]] || continue
+        if [ "$a" = S ]; then st=$b
+        elif [ "$a" = E ] && [ -n "$st" ]; then [ "$b" -gt "$st" ] && { OUT_S+=("$st"); OUT_E+=("$b"); }; st=""; fi
+    done < "$f"
+    [ -n "$st" ] && [ "$now" -gt "$st" ] && { OUT_S+=("$st"); OUT_E+=("$now"); }
+    return 0
+}
+# build_outage_sql FROM TO -> OUT_EXPR: 1 for a row that failed because of an outage in FROM..TO, else 0;
+# OUT_N / OUT_MIN: how many outages and minutes fall in FROM..TO (for the note on the dashboard)
+build_outage_sql() {
+    local from="${1%.*}" to="${2%.*}" i s e parts="" n=0 secs=0
+    OUT_EXPR="0"; OUT_N=0; OUT_MIN=0
+    read_outages
+    for i in "${!OUT_S[@]}"; do
+        s=${OUT_S[$i]}; e=${OUT_E[$i]}
+        [ "$e" -lt "$from" ] || [ "$s" -gt "$to" ] && continue
+        parts+=" WHEN timestamp >= $s AND timestamp <= $e THEN (reply_time IS NULL OR reply_type = 7 OR timestamp + reply_time > $e)"
+        n=$((n + 1)); [ "$s" -lt "$from" ] && s=$from; [ "$e" -gt "$to" ] && e=$to; secs=$((secs + e - s))
+    done
+    [ -n "$parts" ] && OUT_EXPR="(CASE$parts ELSE 0 END)"
+    OUT_N=$n; OUT_MIN=$(( (secs + 59) / 60 ))
+}
+# outage_between T1 T2 -> 0 (true) when an outage overlaps T1..T2 (Unbound / dnscrypt-proxy counters of that span)
+outage_between() {
+    local t1="${1%.*}" t2="${2%.*}" i
+    read_outages
+    for i in "${!OUT_S[@]}"; do [ "${OUT_E[$i]}" -ge "$t1" ] && [ "${OUT_S[$i]}" -le "$t2" ] && return 0; done
+    return 1
+}
+
 # --- Totals that survive restarts of Unbound and dnscrypt-proxy ---
 # Their counters start again from 0 when they restart (or the machine reboots). PHLS keeps one small file
 # per resolver ($PHLS_STATE_DIR/totals/<name>) with its last reading and what its earlier runs added up to,
 # so the cards can show totals since PHLS began counting. History keeps using the raw counters.
 # A restart = its uptime went down, or a counter went down. "phls reset-totals" leaves "reset=<time>" in
 # the file: counting starts again from that moment.
-# carry_totals <name> <prefix> <uptime> "<peak keys>" key=value ...
+# carry_totals <name> <prefix> <uptime> "<peak keys>" "<outage keys>" key=value ...
 #   sets <prefix>since (time counting began) and <prefix><key> (empty when unknown). Peak keys keep the highest value.
+#   Outage keys (failures, lookup times) don't grow over a span with an internet outage: what was added then is left out.
 carry_totals() {
-    local name="$1" pre="$2" up="$3" peaks=" $4 "; shift 4
+    local name="$1" pre="$2" up="$3" peaks=" $4 " okeys=" $5 "; shift 5
     local dir="$PHLS_STATE_DIR/totals" f k v kv t now lockfd=""
     printf -v "${pre}since" '%s' ""
     for kv in "$@"; do printf -v "$pre${kv%%=*}" '%s' ""; done
@@ -1248,11 +1289,11 @@ carry_totals() {
     # profiles can run at the same moment: one at a time
     if command -v flock >/dev/null 2>&1 && exec {lockfd}>>"$dir/.lock"; then flock -w 10 "$lockfd" 2>/dev/null; fi
     local -A last=() base=()
-    local since="" lup="" reset="" restart=false
+    local since="" lup="" reset="" restart=false lat="" outage=false
     if [ -r "$f" ]; then
         while IFS='=' read -r k v; do
             case "$k" in
-                since) since=$v ;; up) lup=$v ;; reset) reset=$v ;;
+                since) since=$v ;; up) lup=$v ;; reset) reset=$v ;; at) lat=$v ;;
                 last_*) [[ "$v" =~ ^-?[0-9]+$ ]] && last[${k#last_}]=$v ;;
                 base_*) [[ "$v" =~ ^-?[0-9]+$ ]] && base[${k#base_}]=$v ;;
             esac
@@ -1272,6 +1313,7 @@ carry_totals() {
         for kv in "$@"; do k=${kv%%=*}; v=${kv#*=}
             [[ "$v" =~ ^[0-9]+$ ]] && [[ "$peaks" != *" $k "* ]] && [ -n "${last[$k]}" ] && [ "$v" -lt "${last[$k]}" ] && restart=true
         done
+        [[ "$lat" =~ ^[0-9]+$ ]] && outage_between "$lat" "$now" && outage=true
         if [ "$restart" = true ]; then          # its earlier run ended at the last reading: keep that
             for k in "${!last[@]}"; do
                 if [[ "$peaks" == *" $k "* ]]; then [ "${last[$k]}" -gt "${base[$k]:-0}" ] && base[$k]=${last[$k]}
@@ -1282,13 +1324,18 @@ carry_totals() {
     for kv in "$@"; do
         k=${kv%%=*}; v=${kv#*=}
         [[ "$v" =~ ^[0-9]+$ ]] || continue
+        if [ "$outage" = true ] && [[ "$okeys" == *" $k "* ]]; then
+            # added during an internet outage: leave it out (after a restart all of v is new)
+            if [ "$restart" = true ]; then t=$v; elif [ -n "${last[$k]}" ]; then t=$((v - last[$k])); else t=0; fi
+            [ "$t" -gt 0 ] && base[$k]=$(( ${base[$k]:-0} - t ))
+        fi
         last[$k]=$v
         if [[ "$peaks" == *" $k "* ]]; then t=${base[$k]:-0}; [ "$v" -gt "$t" ] && t=$v
         else t=$(( ${base[$k]:-0} + v )); [ "$t" -lt 0 ] && t=0; fi
         printf -v "$pre$k" '%s' "$t"
     done
     printf -v "${pre}since" '%s' "$since"
-    local out="since=$since"$'\n'"up=$up"$'\n'
+    local out="since=$since"$'\n'"up=$up"$'\n'"at=$now"$'\n'
     for k in "${!last[@]}"; do out+="last_$k=${last[$k]}"$'\n'; done
     for k in "${!base[@]}"; do out+="base_$k=${base[$k]}"$'\n'; done
     printf '%s' "$out" > "$f.tmp.$$" && mv -f "$f.tmp.$$" "$f"
@@ -1316,7 +1363,7 @@ totals_json_unbound() {
 totals_json_dnscrypt() {
     [ -n "$TD_since" ] && [ -n "$TD_q" ] || return 0
     local a=null x
-    if [ -n "$TD_avgsum" ] && [ "$TD_q" -gt 0 ]; then x=$(( TD_avgsum / TD_q )); printf -v a '%d.%03d' $((x / 1000)) $((x % 1000)); fi
+    if [ -n "$TD_avgsum" ] && [ "${TD_avgn:-0}" -gt 0 ]; then x=$(( TD_avgsum / TD_avgn )); printf -v a '%d.%03d' $((x / 1000)) $((x % 1000)); fi
     printf ', "totals": {"since": %s, "queries": %s, "hits": %s, "miss": %s, "blocked": %s, "avg_ms": %s}' "$TD_since" "$TD_q" "$(tj "$TD_hits")" "$(tj "$TD_miss")" "$(tj "$TD_blk")" "$a"
 }
 
@@ -1330,12 +1377,12 @@ load_dnscrypt_results() {
     [ -s "$WORK_DIR/dnscrypt.res" ] && { DC_RES=$(< "$WORK_DIR/dnscrypt.res"); rm -f "$WORK_DIR/dnscrypt.res"; }
     HAS_DC=false; [ "$DC_STATE" = active ] && HAS_DC=true
     if [ "$HAS_DC" = true ]; then
-        carry_totals dnscrypt TD_ "$DC_UPTIME" "" q="$DC_TOTAL" hits="$DC_HITS" miss="$DC_MISS" blk="$DC_BLOCKED" avgsum="${DC_AVGSUM:-}"
+        carry_totals dnscrypt TD_ "$DC_UPTIME" "" "avgsum avgn" q="$DC_TOTAL" hits="$DC_HITS" miss="$DC_MISS" blk="$DC_BLOCKED" avgsum="${DC_AVGSUM:-}" avgn="$DC_TOTAL"
         # text report: show the totals (the dashboard gets them next to the raw counters, which its history needs)
         if [ "$DASH_MODE" = false ] && [ -n "$TD_since" ] && [ -n "$TD_q" ]; then
             DC_TOTAL=$TD_q; DC_HITS=${TD_hits:-$DC_HITS}; DC_MISS=${TD_miss:-$DC_MISS}; DC_BLOCKED=${TD_blk:-$DC_BLOCKED}
             [ $((DC_HITS + DC_MISS)) -gt 0 ] && DC_RATIO=$(awk -v h="$DC_HITS" -v m="$DC_MISS" 'BEGIN { printf "%.2f", h * 100 / (h + m) }')
-            [ -n "$TD_avgsum" ] && [ "$TD_q" -gt 0 ] && DC_AVG=$(awk -v s="$TD_avgsum" -v n="$TD_q" 'BEGIN { printf "%.2f", s / n / 1000 }')
+            [ -n "$TD_avgsum" ] && [ "${TD_avgn:-0}" -gt 0 ] && DC_AVG=$(awk -v s="$TD_avgsum" -v n="$TD_avgn" 'BEGIN { printf "%.2f", s / n / 1000 }')
         fi
     fi
     return 0
@@ -1363,7 +1410,7 @@ load_unbound_results() {
     if [ -f "$WORK_DIR/unbound.vars" ]; then source "$WORK_DIR/unbound.vars"; rm -f "$WORK_DIR/unbound.vars"; fi
     [ -z "$U_STATE" ] && { [ "$HAS_UNBOUND" = "true" ] && U_STATE="active" || U_STATE="not_installed"; }
     if [ "$HAS_UNBOUND" = "true" ]; then
-        carry_totals unbound TU_ "$U_UP" "rlmax" hits="$U_HITS" miss="$U_MISS" pre="$U_PRE" exp="$U_EXP" \
+        carry_totals unbound TU_ "$U_UP" "rlmax" "sf exc ovw tout disc unw bog recsum recn" hits="$U_HITS" miss="$U_MISS" pre="$U_PRE" exp="$U_EXP" \
             noerr="$U_RC_NOERR" nxd="$U_RC_NXD" sf="$U_RC_SF" ref="$U_RC_REF" nodata="$U_RC_NODATA" sec="$U_SECURE" bog="$U_BOGUS" \
             exc="$U_RLEXC" ovw="$U_RLOVW" tout="$U_TOUT" disc="$U_DISC" unw="$U_UNW" rlmax="$U_RLMAX" \
             b1="$H_B1" b2="$H_B2" b3="$H_B3" b4="$H_B4" b5="$H_B5" b6="$H_B6" b7="$H_B7" b8="$H_B8" b9="$H_B9" recsum="${U_RECSUM:-}" recn="$U_REC_N"
@@ -1400,7 +1447,7 @@ load_unbound_results() {
 }
 
 # --- 9. ORCHESTRATOR ---
-P_TOTAL=0; P_INVALID=0; P_VALID=0; P_BLOCKED=0; P_ANALYZED=0; P_IGNORED=0; P_DUP=0; P_AVG="0.00"; P_MED="0.00"; P_95="0.00"; P_STD="0.00"
+P_TOTAL=0; P_INVALID=0; P_VALID=0; P_BLOCKED=0; P_ANALYZED=0; P_IGNORED=0; P_DUP=0; P_OUTQ=0; P_AVG="0.00"; P_MED="0.00"; P_95="0.00"; P_STD="0.00"
 P_HEX=0; P_HGD=0; P_HFR=0; P_HPR=0
 
 declare -a TIER_LABELS; declare -a TIER_COUNTS; declare -a TIER_PCTS
@@ -1427,7 +1474,7 @@ collect_pihole_stats() {
 
     if [ "$SHOW_UNBOUND" == "only" ]; then
         MODE_LABEL="Unbound Only"
-        P_TOTAL=0; P_INVALID=0; P_VALID=0; P_BLOCKED=0; P_ANALYZED=0; P_IGNORED=0; P_DUP=0
+        P_TOTAL=0; P_INVALID=0; P_VALID=0; P_BLOCKED=0; P_ANALYZED=0; P_IGNORED=0; P_DUP=0; P_OUTQ=0
         P_AVG="0.00"; P_MED="0.00"; P_95="0.00"; P_STD="0.00"
         load_unbound_results
         if [ "$HAS_UNBOUND" != "true" ]; then HAS_UNBOUND="true"; U_STATUS="Error: Service Down"; fi
@@ -1525,6 +1572,10 @@ collect_pihole_stats() {
     if [ "$(printf '.timeout 30000\nSELECT COUNT(*) FROM sqlite_master WHERE type = %s AND name = %s;\n' "'table'" "'query_storage'" | sqlite3 "$DBfile" 2>/dev/null)" = "1" ]; then
         DUP_EXPR="EXISTS (SELECT 1 FROM query_storage qa JOIN query_storage qb ON qb.timestamp BETWEEN qa.timestamp - 0.25 AND qa.timestamp + 0.25 WHERE qa.id = qq.id AND qb.id <> qa.id AND qb.domain = qa.domain AND qb.type = qa.type AND qb.client = qa.client AND qb.reply_time IS NOT NULL)"
     fi
+    # Internet outages (written by phls-netcheck): queries that failed because the internet was down are left
+    # out of every stat: no reply, SERVFAIL, or a reply that only came after the internet was back.
+    # Answers from Pi-hole's or Unbound's cache during an outage are real answers and still count.
+    build_outage_sql "$R_START" "$QUERY_END"
     # upstream numbers that occur (per-server stats only with 2 or more servers)
     local PLIST=""
     if [ "$NP" -gt 1 ] && [ "$has_dom" -eq 0 ]; then PLIST=$(seq 1 $(( NP > 14 ? 14 : NP )) | tr '\n' ' '); [ "$NP" -gt 14 ] && PLIST+="15"; fi
@@ -1587,14 +1638,15 @@ collect_pihole_stats() {
 
     # Inner query computes each flag ONCE per row (OFFSET 0 stops SQLite from re-expanding them per column).
     # $1 = extra column expression (window mask or day), $2 = WHERE condition, $3/$4 = u/fb column
+    # c: 0 unsuccessful, 1 blocked, 2 measured, 3 ignored, 4 duplicate, 5 failed during an internet outage (left out)
     classified() {
         echo "SELECT rt, x,
- CASE WHEN rt IS NULL THEN (CASE WHEN dup THEN 4 ELSE 0 END) WHEN m THEN 2 WHEN b THEN 1 ELSE 3 END AS c,
- CASE WHEN m THEN ${TIER_CASE//reply_time/rt} END AS t,
- CASE WHEN m THEN ${HEALTH_CASE//reply_time/rt} END AS h,
- $3 AS u,
- $4 AS fb
- FROM (SELECT reply_time AS rt, $1 AS x, $IS_MET AS m, $IS_BLK AS b, $FC AS fc, CASE WHEN reply_time IS NULL THEN $DUP_EXPR END AS dup
+ CASE WHEN rt IS NULL THEN (CASE WHEN dup THEN 4 WHEN o THEN 5 ELSE 0 END) WHEN o THEN 5 WHEN m THEN 2 WHEN b THEN 1 ELSE 3 END AS c,
+ CASE WHEN m AND NOT o THEN ${TIER_CASE//reply_time/rt} END AS t,
+ CASE WHEN m AND NOT o THEN ${HEALTH_CASE//reply_time/rt} END AS h,
+ CASE WHEN o THEN NULL ELSE $3 END AS u,
+ CASE WHEN o THEN NULL ELSE $4 END AS fb
+ FROM (SELECT reply_time AS rt, $1 AS x, $IS_MET AS m, $IS_BLK AS b, $FC AS fc, CASE WHEN reply_time IS NULL THEN $DUP_EXPR END AS dup, $OUT_EXPR AS o
        FROM $SRC qq WHERE $2 $SQL_DOMAIN_CLAUSE LIMIT -1 OFFSET 0)"
     }
 
@@ -1668,7 +1720,7 @@ collect_pihole_stats() {
     # key = every column packed into one integer; u = server (0..15) * 32 + bucket (0..20, 31 = Unbound cache) < 512
     agg_insert() {
         if [ "$HAVE_UPSERT" = true ]; then
-            echo "INSERT INTO agg SELECT (((((IFNULL(fb, 61001) * $2 + x) * 5 + c) * 32 + IFNULL(t, 31)) * 5 + IFNULL(h, 4)) * 513 + IFNULL(u, 512)), x, c, t, h, u, fb, 1, IFNULL(rt, 0.0), IFNULL(rt * rt, 0.0) FROM ($1) WHERE true"
+            echo "INSERT INTO agg SELECT (((((IFNULL(fb, 61001) * $2 + x) * 6 + c) * 32 + IFNULL(t, 31)) * 5 + IFNULL(h, 4)) * 513 + IFNULL(u, 512)), x, c, t, h, u, fb, 1, IFNULL(rt, 0.0), IFNULL(rt * rt, 0.0) FROM ($1) WHERE true"
             echo " ON CONFLICT(k) DO UPDATE SET n = n + 1, s = s + excluded.s, q = q + excluded.q;"
         else
             echo "INSERT INTO agg (x, c, t, h, u, fb, n, s, q) SELECT x, c, t, h, u, fb, COUNT(*), SUM(rt), SUM(rt * rt) FROM ($1) GROUP BY x, c, t, h, u, fb;"
@@ -1698,7 +1750,7 @@ collect_pihole_stats() {
         local settled_to=$(( (QUERY_END - SETTLE) / DAY ))         # days < this are finished (+2h margin)
         # Fingerprint of everything that changes how a row is counted
         local FP
-        FP=$(printf '%s\n' "phls-cache-5" "$DBfile" "$IS_MET" "$IS_BLK" "$IS_UP" "$IS_UC" "$U_ALWAYS" "$TIER_CASE" "$HEALTH_CASE" "$UP_CASE" "$FB_EXPR" | md5sum | cut -c1-32)
+        FP=$(printf '%s\n' "phls-cache-6" "$DBfile" "$IS_MET" "$IS_BLK" "$IS_UP" "$IS_UC" "$U_ALWAYS" "$TIER_CASE" "$HEALTH_CASE" "$UP_CASE" "$FB_EXPR" | md5sum | cut -c1-32)
         local c_fp="" c_cs="" c_ce="" c_watch="" valid=false reason="new"
         if [ -s "$CACHE_FILE" ]; then
             # Read cache state and re-check sample days against the database (index seeks only)
@@ -1872,7 +1924,7 @@ collect_pihole_stats() {
         # Upstream graph ignores the domain filter (v4.4 semantics) -> separate pass only when one is set
         if [ "$DO_UP" = true ] && [ "$has_dom" -eq 1 ]; then
             local UFB="NULL"; [ "${#TARGETS[@]}" -gt 0 ] && UFB="$FB_EXPR"
-            local UINNER="SELECT reply_time AS rt, $MASK_RAW AS x, $UP_CASE AS u, $UFB AS fb FROM queries WHERE timestamp >= $R_START AND timestamp <= $QUERY_END AND $IS_UP"
+            local UINNER="SELECT reply_time AS rt, $MASK_RAW AS x, $UP_CASE AS u, $UFB AS fb FROM queries WHERE timestamp >= $R_START AND timestamp <= $QUERY_END AND $IS_UP AND NOT $OUT_EXPR"
             {
                 echo "$HDR"
                 if [ "$HAVE_UPSERT" = true ]; then
@@ -2083,7 +2135,8 @@ collect_pihole_stats() {
         $1 == "G" {
             mk = $2 + 0; c = $3; t = $4; h = $5; u = $6; n = $8 + 0; s = $9 + 0; q = $10 + 0
             inmain = isb[mk, 4]
-            if (inmain) {
+            if (inmain && c == 5) outq += n       # failed during an internet outage: in no stat
+            else if (inmain) {
                 tot += n
                 if (c == 0) inv += n; else val += n
                 if (c == 4) dup += n
@@ -2114,7 +2167,7 @@ collect_pihole_stats() {
         }
         $1 == "PCT" { if ($3 == "M") pm[$2] = $4; else pp[$2] = $4 }
         END {
-            print "P_TOTAL=" f0(tot); print "P_INVALID=" f0(inv); print "P_VALID=" f0(val); print "P_DUP=" f0(dup)
+            print "P_TOTAL=" f0(tot); print "P_INVALID=" f0(inv); print "P_VALID=" f0(val); print "P_DUP=" f0(dup); print "P_OUTQ=" f0(outq)
             print "P_BLOCKED=" f0(blk); print "P_ANALYZED=" f0(an)
             print "P_HEX=" f0(hl[0]); print "P_HGD=" f0(hl[1]); print "P_HFR=" f0(hl[2]); print "P_HPR=" f0(hl[3])
             if (an > 0) { print "P_AVG=" avg(dur, an); print "P_STD=" sd(dur, sqs, an) }
@@ -2221,6 +2274,7 @@ print_text_report() {
     L_LINES+=("Total Queries        : $P_TOTAL")
     if [ "$P_TOTAL" -gt 0 ]; then PCT=$(awk "BEGIN {printf \"%.1f\", ($P_INVALID/$P_TOTAL)*100}"); L_LINES+=("Unsuccessful Queries : $P_INVALID ($PCT%)"); else L_LINES+=("Unsuccessful Queries : 0 (0.0%)"); fi
     [ "${P_DUP:-0}" -gt 0 ] && L_LINES+=("Duplicates           : $P_DUP (counted as valid)")
+    [ "${P_OUTQ:-0}" -gt 0 ] && L_LINES+=("Left out (outages)   : $P_OUTQ (${OUT_N:-0} outages, ${OUT_MIN:-0} min)")
     L_LINES+=("Total Valid Queries  : $P_VALID")
     if [ "$P_VALID" -gt 0 ]; then
         SUM_BI=$((P_BLOCKED + P_IGNORED))
@@ -2389,7 +2443,7 @@ print_json_report() {
     # correctly when the browser is in another time zone
     JSTR="{\"version\": \"$VERSION\", \"hostname\": \"${HOSTNAME:-$(hostname)}\", \"date\": \"$CURRENT_DATE\", \"epoch\": $CURRENT_EPOCH, \"time_period\": \"$TIME_LABEL\", \"mode\": \"$MODE_LABEL\""
     if [ -n "$DOMAIN_FILTER" ]; then JSTR="$JSTR, \"domain_filter\": \"$DOMAIN_FILTER\""; fi
-    JSTR="$JSTR, \"stats\": {\"total_queries\": $P_TOTAL, \"unsuccessful\": $P_INVALID, \"duplicates\": ${P_DUP:-0}, \"total_valid\": $P_VALID, \"blocked\": $P_BLOCKED, \"ignored\": $P_IGNORED, \"analyzed\": $P_ANALYZED}"
+    JSTR="$JSTR, \"stats\": {\"total_queries\": $P_TOTAL, \"unsuccessful\": $P_INVALID, \"duplicates\": ${P_DUP:-0}, \"outage\": {\"queries\": ${P_OUTQ:-0}, \"count\": ${OUT_N:-0}, \"minutes\": ${OUT_MIN:-0}}, \"total_valid\": $P_VALID, \"blocked\": $P_BLOCKED, \"ignored\": $P_IGNORED, \"analyzed\": $P_ANALYZED}"
     # Global Health (All Time)
     JSTR="$JSTR, \"latency\": {\"average\": $P_AVG, \"median\": $P_MED, \"p95\": $P_95, \"stddev\": $P_STD, \"health\": {\"ex\": ${P_HEX:-0}, \"gd\": ${P_HGD:-0}, \"fr\": ${P_HFR:-0}, \"pr\": ${P_HPR:-0}}}"
     JSTR="$JSTR, \"tiers\": ["
@@ -2539,6 +2593,10 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
             if [ "$DIFF_HITS" -lt 0 ] || [ "$DIFF_MISS" -lt 0 ]; then DIFF_HITS=$U_HITS; DIFF_MISS=$U_MISS; fi
         fi
     fi
+    # a run that overlaps an internet outage: the resolvers' timings and failures of that span are left out
+    RUN_OUTAGE=false; P_EP=""
+    [[ "$PREV_SNAP" =~ \"epoch\":[[:space:]]*([0-9]+) ]] && P_EP="${BASH_REMATCH[1]}"
+    [ -n "$P_EP" ] && outage_between "$P_EP" "$TS_NOW" && RUN_OUTAGE=true
     printf -v NOW_STR '%(%Y-%m-%d %H:%M:%S)T' -1
     printf -v NEW_ENTRY '{"version":"%s","date":"%s","average":%s,"median":%s,"p95":%s,"stddev":%s,"u_avg":%s,"u_std":%s,"u_med":%s,"u_p95":%s,"messages":%d,"rrsets":%d,"cache_mb_msg":%s,"cache_mb_rr":%s,"diff_hits":%d,"diff_miss":%d}' "$VERSION" "$NOW_STR" "$P_AVG" "$P_MED" "$P_95" "$P_STD" "${UP_STATS_ALL[0]:-0}" "${UP_STATS_ALL[1]:-0}" "${UP_STATS_ALL[2]:-0}" "${UP_STATS_ALL[3]:-0}" "${UCC_MSG:-0}" "${UCC_RR:-0}" "${U_MB_MSG:-0.00}" "${U_MB_RR:-0.00}" "$DIFF_HITS" "$DIFF_MISS"
     # dnscrypt-proxy: its average response time as it reports it, and cache hits / misses since the last run
@@ -2562,6 +2620,7 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
                 DC_RUN_N=$((DC_TOTAL - P_DQ))   # how many queries that average is made of
             fi
         fi
+        [ "$RUN_OUTAGE" = true ] && { DC_RUN_AVG=null; DC_RUN_N=0; }
         # dca: dnscrypt-proxy's own average since it started (the figure /api/metrics reports)
         NEW_ENTRY="${NEW_ENTRY%\}},\"dc_avg\":$DC_RUN_AVG,\"dn\":$DC_RUN_N,\"dca\":$(printf '%.2f' "${DC_AVGRAW:-0}"),\"dc_hits\":$DC_DH,\"dc_miss\":$DC_DM}"
     fi
@@ -2587,6 +2646,8 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
             U_RUN_AVG=$(awk -v a="$U_REC_AVG" -v n="$U_REC_N" -v pa="$P_RA" -v pn="$P_RN" 'BEGIN { if (n > pn) printf "%.2f", (a * n - pa * pn) / (n - pn); else print "null" }')
         fi
         [ "$U_RUN_N" -gt 0 ] || U_RUN_AVG=null
+        # internet outage in this run: its lookup times (timeouts) stay out of the per-run chart and the distribution
+        if [ "$RUN_OUTAGE" = true ]; then U_RUN_AVG=null; U_RUN_N=0; U_DB=(0 0 0 0 0 0 0 0 0); fi
         U_UB=$(IFS=,; echo "${U_DB[*]}")
         NEW_ENTRY="${NEW_ENTRY%\}},\"ub\":[${U_UB}],\"ua\":${U_RUN_AVG},\"un\":${U_RUN_N},\"uca\":$(printf '%.2f' "${U_REC_AVG:-0}")}"   # uca: Unbound's average since it started
         # stale answers (serve-expired) and SERVFAIL since the last run; Unbound restarted = all of them are new
@@ -2601,6 +2662,7 @@ if [ "$DASH_MODE" = true ] && [ "$DASH_HISTORY" = true ] && [ "$SHOW_UNBOUND" !=
             [ "$U_NEW" = false ] && [[ "$PREV_SNAP" =~ \"servfail\":[[:space:]]*([0-9]+) ]] && pv="${BASH_REMATCH[1]}"
             [ -n "$pv" ] && [ "$U_RC_SF" -ge "$pv" ] && U_RSF=$((U_RC_SF - pv))
         fi
+        [ "$RUN_OUTAGE" = true ] && [ "$U_RSF" != null ] && U_RSF=0
         NEW_ENTRY="${NEW_ENTRY%\}},\"ue\":${U_RE},\"usf\":${U_RSF}}"
     fi
     [ -n "$UPHIST_JSON" ] && NEW_ENTRY="${NEW_ENTRY%\}},\"u_by\":$UPHIST_JSON}"

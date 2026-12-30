@@ -11,14 +11,15 @@
 #   sudo phls clear <profile|all> [--yes]               start the history graphs over
 #   sudo phls reset [--yes]   start everything from zero (Pi-hole's queries and logs, Unbound, PHLS)
 #   sudo phls reset-totals [--yes]   start the Unbound / dnscrypt-proxy totals from zero
+#   sudo phls netcheck [on|off|every N|targets auto|IP,...]   internet check (outages are left out of the stats)
 #   sudo phls set <profile> KEY=value ...              phls show <profile>
 #   sudo phls update          install the latest release (keeps settings and history)
 #   sudo phls uninstall
 # Internal: setup (used by the installer), apply (dashboard changes), check-update
 # Author: panoc - https://github.com/panoc/pihole-latency-stats - GPLv3
 # ==============================================================================
-PHLS_VERSION="5.3.0"
-PHLS_BUILD=""
+PHLS_VERSION="5.0.0"
+PHLS_BUILD="beta.22"
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 SELF_DIR="$(dirname "$SELF")"
@@ -26,6 +27,7 @@ SELF_DIR="$(dirname "$SELF")"
 
 OPT="/opt/phls"
 CONF="$PHLS_ETC/phls.conf"
+RUNDIR="/run/phls"            # live state that changes every few seconds (RAM, no SD-card writes)
 LOGDIR="/var/log/phls"
 UNITDIR="/etc/systemd/system"
 REPO_URL="https://github.com/panoc/pihole-latency-stats"
@@ -382,6 +384,10 @@ do_actions() {
                     elif [ $rrc -eq 2 ]; then write_action "$id" done "Everything was reset. $msg."
                     else write_action "$id" error "$msg"; fi
                 fi ;;
+            netcheck)
+                # TYPE = on/off, FROM = seconds between checks, FILTER = addresses ("auto" or IPv4 addresses)
+                if msg=$(netcheck_apply "$ptype" "$from" "$filt" 2>&1); then write_action "$id" done "$msg"
+                else write_action "$id" error "${msg:-Could not change the internet check}"; fi ;;
             reset-totals)
                 if reset_totals; then
                     write_action "$id" running "Totals reset. Running a fresh analysis..."
@@ -497,6 +503,7 @@ cmd_status() {
     if [ "$(conf_get DASHBOARD)" = "yes" ] && have_systemd; then
         systemctl is-active --quiet phls-web.service && say "Web server: ${G}running${N} (port $(conf_get WEB_PORT))" || say "Web server: ${R}not running${N}  (sudo systemctl status phls-web)"
     fi
+    say "Internet:   $(netcheck_summary)"
     say "Database:   $(conf_get PIHOLE_DB)"
     local latest; latest=$(grep '^s=' "$PHLS_LIB/latest_version" 2>/dev/null | cut -d= -f2)
     [ -n "$latest" ] && [ "$(printf '%s\n' "$latest" "$PHLS_VERSION" | sort -V | tail -n 1)" != "$PHLS_VERSION" ] && say "${Y}Update available: $latest  (sudo phls update)${N}"
@@ -785,6 +792,146 @@ cmd_reset() {
     cmd_run all --quiet --wait && ok "Done."
 }
 
+# ------------------------------------------------------------------------------
+# Internet check (phls-netcheck.service): pings a few public addresses every NETCHECK_EVERY seconds.
+# When none of them answers, the internet is down: the outage is written to $PHLS_LIB/outages
+# ("S <start>" / "E <end>", only when the state changes: a few lines a day). The engine leaves the
+# queries that failed because of an outage out of every stat. The live state is in $RUNDIR/netcheck (RAM).
+# ------------------------------------------------------------------------------
+nc_public_ipv4() {
+    [[ "$1" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+    local a=$((10#${BASH_REMATCH[1]})) b=$((10#${BASH_REMATCH[2]}))
+    case $a in 0|10|127) return 1 ;; esac
+    [ $a -eq 169 ] && [ $b -eq 254 ] && return 1
+    [ $a -eq 172 ] && [ $b -ge 16 ] && [ $b -le 31 ] && return 1
+    [ $a -eq 192 ] && [ $b -eq 168 ] && return 1
+    [ $a -eq 100 ] && [ $b -ge 64 ] && [ $b -le 127 ] && return 1
+    [ $a -lt 224 ]
+}
+# The addresses to ping when NETCHECK_TARGETS is empty: Pi-hole's public upstream servers; when Pi-hole uses
+# a resolver on this machine, Unbound's forwarders, or 3 root servers when Unbound resolves by itself;
+# then 1.1.1.1 and 9.9.9.9. At most 5.
+netcheck_auto_targets() {
+    local list=() x ip local_up=false fa
+    for x in $(pihole-FTL --config dns.upstreams 2>/dev/null | tr -d '[]",'); do
+        ip="${x%%#*}"
+        if nc_public_ipv4 "$ip"; then list+=("$ip"); elif [[ "$ip" == 127.* || "$ip" == "::1" ]]; then local_up=true; fi
+    done
+    if [ "$local_up" = true ] && { [ -x /usr/sbin/unbound ] || command -v unbound >/dev/null 2>&1; }; then
+        fa=$(grep -rhs '^[[:space:]]*forward-addr:' /etc/unbound/ 2>/dev/null | awk '{print $2}')
+        if [ -n "$fa" ]; then for x in $fa; do ip="${x%%[@#]*}"; nc_public_ipv4 "$ip" && list+=("$ip"); done
+        else list+=(198.41.0.4 199.9.14.201 192.33.4.12); fi      # a, b and c.root-servers.net
+    fi
+    list+=(1.1.1.1 9.9.9.9)
+    local -A seen=(); local out=() n=0
+    for x in "${list[@]}"; do [ -n "${seen[$x]}" ] && continue; seen[$x]=1; out+=("$x"); n=$((n + 1)); [ $n -ge 5 ] && break; done
+    echo "${out[*]}"
+}
+netcheck_status() {   # state [last_ok since every targets]
+    mkdir -p "$RUNDIR" 2>/dev/null && chmod 755 "$RUNDIR"
+    local now; printf -v now '%(%s)T' -1
+    printf 'state=%s last_ok=%s since=%s checked=%s every=%s targets=%s\n' "$1" "${2:-0}" "${3:-0}" "$now" "${4:-0}" "${5// /,}" > "$RUNDIR/netcheck.tmp" \
+        && chmod 644 "$RUNDIR/netcheck.tmp" && mv -f "$RUNDIR/netcheck.tmp" "$RUNDIR/netcheck"
+}
+cmd_netcheck_run() {
+    need_root
+    mkdir -p "$PHLS_LIB"
+    local out="$PHLS_LIB/outages" every=15 targets tlist="" state=starting ever_ok=false last_ok=0 since=0 fails=0 now t ok refresh=0 last=""
+    # keep the file small: the last 2000 lines
+    [ -s "$out" ] && [ "$(wc -l < "$out")" -gt 2000 ] && { tail -n 2000 "$out" > "$out.tmp" && mv -f "$out.tmp" "$out"; }
+    [ -s "$out" ] && last=$(tail -n 1 "$out")
+    # an outage still open (power cut during an outage): it goes on until the first answer
+    if [[ "$last" =~ ^S\ ([0-9]+)$ ]]; then state=down; ever_ok=true; since=${BASH_REMATCH[1]}; last_ok=$since; fi
+    trap 'printf -v now "%(%s)T" -1; [ "$state" = down ] && echo "E $now" >> "$out"; netcheck_status stopped "$last_ok" "$since" "$every" "$tlist"; exit 0' TERM INT
+    while true; do
+        printf -v now '%(%s)T' -1
+        if [ "$now" -ge "$refresh" ]; then          # settings and automatic addresses: read again every 10 minutes
+            [ "$(conf_get NETCHECK)" = false ] && { [ "$state" = down ] && echo "E $now" >> "$out"; netcheck_status off; exit 0; }
+            every=$(conf_get NETCHECK_EVERY); phls_valid_nc_every "$every" || every=$PHLS_NC_DEFAULT_EVERY; every=$((10#$every))
+            targets=$(conf_get NETCHECK_TARGETS)
+            if [ -z "$targets" ] || [ "$targets" = auto ] || ! phls_valid_nc_targets "$targets"; then tlist=$(netcheck_auto_targets); else tlist="${targets//,/ }"; fi
+            refresh=$((now + 600))
+        fi
+        ok=false
+        for t in $tlist; do ping -n -q -c 1 -W 2 "$t" >/dev/null 2>&1 && { ok=true; break; }; done
+        printf -v now '%(%s)T' -1
+        if [ "$ok" = true ]; then
+            [ "$state" = down ] && echo "E $now" >> "$out"
+            state=up; ever_ok=true; last_ok=$now; fails=0
+        else
+            fails=$((fails + 1))
+            if [ "$ever_ok" = true ]; then
+                # down since the last check that got an answer
+                [ "$state" != down ] && { state=down; since=$last_ok; echo "S $last_ok" >> "$out"; }
+            elif [ "$fails" -ge 8 ]; then
+                state=noicmp            # nothing ever answered: pings are probably blocked, so nothing is left out
+            fi
+        fi
+        netcheck_status "$state" "$last_ok" "$since" "$every" "$tlist"
+        if [ "$state" = noicmp ]; then sleep 60 & else sleep "$every" & fi
+        wait $!
+    done
+}
+# netcheck_apply on|off [every] [addresses|auto]: change the settings (dashboard and command line)
+netcheck_apply() {
+    local on="$1" every="${2:-}" targets="${3:-}"
+    [[ "$on" == on || "$on" == off ]] || { echo "on or off"; return 1; }
+    if [ -n "$every" ]; then phls_valid_nc_every "$every" || { echo "Check every: 5 to 300 seconds"; return 1; }; phls_set "$CONF" NETCHECK_EVERY "$((10#$every))"; fi
+    if [ -n "$targets" ]; then
+        phls_valid_nc_targets "$targets" || { echo "Addresses: up to 5 IPv4 addresses separated by commas, or auto"; return 1; }
+        [ "$targets" = auto ] && targets=""
+        phls_set "$CONF" NETCHECK_TARGETS "$targets"
+    fi
+    if [ "$on" = on ]; then
+        phls_set "$CONF" NETCHECK true
+        have_systemd && { systemctl enable phls-netcheck.service >/dev/null 2>&1; systemctl restart phls-netcheck.service; }
+        echo "Internet check on: every $(conf_get NETCHECK_EVERY) s, $( [ -n "$(conf_get NETCHECK_TARGETS)" ] && echo "pinging $(conf_get NETCHECK_TARGETS)" || echo "automatic addresses")."
+    else
+        phls_set "$CONF" NETCHECK false
+        have_systemd && systemctl disable --now phls-netcheck.service >/dev/null 2>&1
+        netcheck_status off
+        echo "Internet check off: failed queries count again, also during outages."
+    fi
+}
+netcheck_summary() {
+    local l="" st="" lo=0 since=0
+    [ -r "$RUNDIR/netcheck" ] && read -r l < "$RUNDIR/netcheck"
+    [[ "$l" =~ state=([a-z]+) ]] && st="${BASH_REMATCH[1]}"
+    [[ "$l" =~ last_ok=([0-9]+) ]] && lo="${BASH_REMATCH[1]}"
+    [[ "$l" =~ since=([0-9]+) ]] && since="${BASH_REMATCH[1]}"
+    [ "$(conf_get NETCHECK)" = false ] && st=off
+    case "$st" in
+        up)      echo "${G}online${N} (internet check: last answer $(ago "$lo"))" ;;
+        down)    echo "${R}OFFLINE${N} since $(date -d "@$since" '+%F %T' 2>/dev/null) (failed queries are left out)" ;;
+        noicmp)  echo "${Y}internet check paused${N}: no address ever answered a ping (blocked?), so nothing is left out" ;;
+        off)     echo "internet check off" ;;
+        *)       echo "internet check starting" ;;
+    esac
+}
+cmd_netcheck() {
+    local sub="${1:-status}"
+    case "$sub" in
+        run) cmd_netcheck_run ;;
+        status)
+            say "Internet:   $(netcheck_summary)"
+            say "Settings:   every $(conf_get NETCHECK_EVERY) s, $( [ -n "$(conf_get NETCHECK_TARGETS)" ] && echo "addresses $(conf_get NETCHECK_TARGETS)" || echo "automatic addresses: $(netcheck_auto_targets)")"
+            if [ -s "$PHLS_LIB/outages" ]; then
+                say "Last outages (failed queries left out of the stats):"
+                local s=0 a b
+                while read -r a b; do
+                    if [ "$a" = S ]; then s=$b
+                    elif [ "$a" = E ] && [ "$s" -gt 0 ]; then printf '  %s - %s  (%d min)\n' "$(date -d "@$s" '+%F %T')" "$(date -d "@$b" '+%T')" $(( (b - s + 59) / 60 )); s=0; fi
+                done < "$PHLS_LIB/outages" | tail -n 5
+                [ "$(tail -n 1 "$PHLS_LIB/outages" | cut -c1)" = S ] && say "  $(date -d "@$(tail -n 1 "$PHLS_LIB/outages" | cut -d' ' -f2)" '+%F %T') - now (ongoing)"
+            fi ;;
+        on|off) need_root; netcheck_apply "$sub" ;;
+        every) need_root; netcheck_apply "$( [ "$(conf_get NETCHECK)" = false ] && echo off || echo on)" "${2:-}" ;;
+        targets) need_root; [ -n "${2:-}" ] || die "Usage: sudo phls netcheck targets auto | 1.1.1.1,9.9.9.9"
+                 netcheck_apply "$( [ "$(conf_get NETCHECK)" = false ] && echo off || echo on)" "" "$2" ;;
+        *) die "Usage: sudo phls netcheck [status | on | off | every <seconds> | targets auto|<IPv4,...>]" ;;
+    esac
+}
+
 cmd_reset_totals() {
     need_root
     if [ "$ASSUME_YES" != true ]; then
@@ -923,6 +1070,21 @@ Type=oneshot
 ExecStart=/opt/phls/phls apply
 Nice=10
 TimeoutStartSec=30min
+EOF
+    cat > "$UNITDIR/phls-netcheck.service" <<'EOF'
+[Unit]
+Description=Pi-hole Latency Stats: internet check (outages are left out of the stats)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/opt/phls/phls netcheck run
+Restart=on-failure
+RestartSec=30
+Nice=19
+
+[Install]
+WantedBy=multi-user.target
 EOF
     cat > "$UNITDIR/phls-update-check.service" <<'EOF'
 [Unit]
@@ -1136,6 +1298,7 @@ cmd_setup() {
     command -v flock >/dev/null 2>&1 || pk+=(util-linux)
     command -v ionice >/dev/null 2>&1 || pk+=(util-linux)
     command -v awk >/dev/null 2>&1 || pk+=(mawk)
+    command -v ping >/dev/null 2>&1 || pk+=(iputils-ping)
     local installed_lighttpd="$(conf_get INSTALLED_LIGHTTPD)"
     if [ "$want_dash" = yes ] && ! command -v lighttpd >/dev/null 2>&1 && [ ! -x /usr/sbin/lighttpd ]; then
         pk+=(lighttpd); installed_lighttpd=yes
@@ -1181,6 +1344,13 @@ cmd_setup() {
         echo "PIHOLE_API=\"$PIHOLE_API\""
         echo "PIHOLE_API_INSECURE=\"$PIHOLE_API_INSECURE\""
         echo "INSTALLED_LIGHTTPD=\"${installed_lighttpd:-no}\""
+        local nc nce nct; nc=$(conf_get NETCHECK); nce=$(conf_get NETCHECK_EVERY); nct=$(conf_get NETCHECK_TARGETS)
+        [ "$nc" = false ] || nc=true; phls_valid_nc_every "$nce" || nce=$PHLS_NC_DEFAULT_EVERY; phls_valid_nc_targets "$nct" || nct=""
+        [ "$nct" = auto ] && nct=""
+        echo "# Internet check: queries that fail while the internet is down are left out of the stats (sudo phls netcheck)"
+        echo "NETCHECK=\"$nc\""
+        echo "NETCHECK_EVERY=\"$nce\""
+        echo "NETCHECK_TARGETS=\"$nct\""
         local inst; inst=$(conf_get INSTALLED); echo "INSTALLED=\"${inst:-$(date '+%F')}\""
     } > "$CONF.tmp"
     chmod 644 "$CONF.tmp"; mv -f "$CONF.tmp" "$CONF"
@@ -1241,6 +1411,8 @@ cmd_setup() {
         systemctl enable "phls@$p.timer" >/dev/null 2>&1; systemctl restart "phls@$p.timer"; write_next_run "$p" 30
     done
     systemctl enable --now phls-apply.path phls-update-check.timer >/dev/null 2>&1
+    if [ "$(conf_get NETCHECK)" = false ]; then systemctl disable --now phls-netcheck.service >/dev/null 2>&1; netcheck_status off
+    else systemctl enable phls-netcheck.service >/dev/null 2>&1; systemctl restart phls-netcheck.service; fi
     if [ "$want_dash" = yes ]; then
         systemctl enable phls-web.service >/dev/null 2>&1
         systemctl restart phls-web.service
@@ -1281,9 +1453,10 @@ cmd_uninstall() {
     ask_yn "Also delete your settings and dashboard history?" N && keep=false
     local p
     for p in $(profiles); do systemctl disable --now "phls@$p.timer" >/dev/null 2>&1; rm -rf "$UNITDIR/phls@$p.timer.d"; done
-    systemctl disable --now phls-web.service phls-apply.path phls-update-check.timer >/dev/null 2>&1
+    systemctl disable --now phls-web.service phls-apply.path phls-update-check.timer phls-netcheck.service >/dev/null 2>&1
     rm -f "$UNITDIR"/phls@.service "$UNITDIR"/phls@.timer "$UNITDIR"/phls-apply.path "$UNITDIR"/phls-apply.service \
-          "$UNITDIR"/phls-update-check.service "$UNITDIR"/phls-update-check.timer "$UNITDIR"/phls-web.service
+          "$UNITDIR"/phls-update-check.service "$UNITDIR"/phls-update-check.timer "$UNITDIR"/phls-web.service "$UNITDIR"/phls-netcheck.service
+    rm -rf "$RUNDIR"
     systemctl daemon-reload
     local lt; lt=$(conf_get INSTALLED_LIGHTTPD)
     rm -f /usr/local/bin/phls "$PHLS_ETC/lighttpd.conf"
@@ -1327,7 +1500,7 @@ cmd_menu() {
 }
 
 usage() {
-    sed -n '3,16p' "$SELF" | sed 's/^# \{0,1\}//'
+    sed -n '3,17p' "$SELF" | sed 's/^# \{0,1\}//'
 }
 
 # ------------------------------------------------------------------------------
@@ -1348,6 +1521,7 @@ case "$CMD" in
     clear)         cmd_clear "$@" ;;
     reset)         cmd_reset ;;
     reset-totals)  cmd_reset_totals ;;
+    netcheck)      cmd_netcheck "$@" ;;
     logs|log)      cmd_logs "$@" ;;
     url)           dash_url && echo || die "No dashboard installed." ;;
     update)        cmd_update "$@" ;;

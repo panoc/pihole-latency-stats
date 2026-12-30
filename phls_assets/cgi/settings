@@ -220,7 +220,26 @@ get_overview() {
         printf '{"name":%s,"type":"%s","every":%s,"filter":%s,"last_run":%s,"report_time":%s,"running":%s}' "$(json_str "$p")" "$(phls_profile_type "$p")" \
             "$(json_str "${every:-5}")" "$(json_str "$filt")" "$run" "$rt" "$(is_running "$p" && echo true || echo false)"
     done
-    printf ']}'
+    printf '],"netcheck":%s}' "$(netcheck_json)"
+}
+
+# The internet check: live state written by phls-netcheck (RAM), its settings, and the last outage
+netcheck_json() {
+    local l="" st="starting" lo=0 since=0 chk=0 targets="" on every ct ls=0 le=0 a b
+    [ -r /run/phls/netcheck ] && read -r l < /run/phls/netcheck
+    [[ "$l" =~ state=([a-z]+) ]] && st="${BASH_REMATCH[1]}"
+    [[ "$l" =~ last_ok=([0-9]+) ]] && lo="${BASH_REMATCH[1]}"
+    [[ "$l" =~ since=([0-9]+) ]] && since="${BASH_REMATCH[1]}"
+    [[ "$l" =~ checked=([0-9]+) ]] && chk="${BASH_REMATCH[1]}"
+    [[ "$l" =~ targets=([0-9.,]*) ]] && targets="${BASH_REMATCH[1]}"
+    on=$(phls_get "$PHLS_ETC/phls.conf" NETCHECK); [ "$on" = false ] && st=off || on=true
+    every=$(phls_get "$PHLS_ETC/phls.conf" NETCHECK_EVERY); phls_valid_nc_every "$every" || every=$PHLS_NC_DEFAULT_EVERY
+    ct=$(phls_get "$PHLS_ETC/phls.conf" NETCHECK_TARGETS); phls_valid_nc_targets "$ct" || ct=""
+    if [ -r "$PHLS_LIB/outages" ]; then
+        while read -r a b; do [[ "$b" =~ ^[0-9]+$ ]] || continue; [ "$a" = S ] && { ls=$b; le=0; }; [ "$a" = E ] && le=$b; done < <(tail -n 4 "$PHLS_LIB/outages")
+    fi
+    printf '{"on":%s,"state":"%s","last_ok":%s,"since":%s,"checked":%s,"every":%s,"targets":%s,"custom":%s,"last_start":%s,"last_end":%s}' \
+        "$on" "$st" "$lo" "$since" "$chk" "$((10#$every))" "$(json_str "$targets")" "$(json_str "$ct")" "$ls" "$le"
 }
 
 # Profile / maintenance actions: checked, then handed to `phls apply` (root) as a request file
@@ -245,6 +264,12 @@ do_action() {
                 noauth=true
             fi ;;
         check-update|update|reset-totals) p="" ;;
+        netcheck)
+            # on/off, seconds between checks, addresses ("auto" or IPv4 addresses); root checks them again
+            p=""; ptype="${F[on]}"; from="${F[every]}"; filt="${F[targets]:-auto}"
+            [[ "$ptype" == on || "$ptype" == off ]] || fail 400 "Internet check: on or off"
+            phls_valid_nc_every "$from" || fail 400 "Check every: 5 to 300 seconds"
+            phls_valid_nc_targets "$filt" || fail 400 "Addresses: up to 5 IPv4 addresses separated by commas, or empty for automatic" ;;
         reset)
             p=""
             [ "${F[confirm]}" = "RESET" ] || fail 400 'Type RESET to confirm'
@@ -328,7 +353,7 @@ case "$REQUEST_METHOD" in
         parse_pairs "$body"
         case "${F[action]}" in
             save) save_settings ;;
-            add|delete|run|clear|reset|reset-totals|update|check-update) do_action "${F[action]}" ;;
+            add|delete|run|clear|reset|reset-totals|netcheck|update|check-update) do_action "${F[action]}" ;;
             *) fail 400 "Unknown action" ;;
         esac
         ;;

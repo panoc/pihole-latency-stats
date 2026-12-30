@@ -1,6 +1,6 @@
-# 📘 Pi-hole Latency Stats 5.2: User Guide
+# 📘 Pi-hole Latency Stats 5.4: User Guide
 
-This guide covers everything you can do with PHLS 5.2 (dashboard 3.2), from the dashboard to the settings, profiles, reports and updates. You don't need the command line for any of it. Where a command exists, it is mentioned for those who prefer it; all commands are in the [Command Line guide](COMMAND_LINE.md).
+This guide covers everything you can do with PHLS 5.4 (dashboard 3.4), from the dashboard to the settings, profiles, reports and updates. You don't need the command line for any of it. Where a command exists, it is mentioned for those who prefer it; all commands are in the [Command Line guide](COMMAND_LINE.md).
 
 ## 📑 Contents
 
@@ -122,7 +122,7 @@ Click **Settings** on a profile. The bar at the top always stays visible:
 
 ### PHLS tab
 
-The installed version, the latest release, **Check for updates**, **Update**, and **Reset everything**; see [section 9](#9-starting-over-clear-history-and-reset-everything).
+The installed version, the latest release, **Check for updates**, **Update**, the **Internet check** (see [Internet outages](#internet-outages)), **Reset totals** and **Reset everything** (see [section 9](#9-starting-over-clear-history-and-reset-everything)).
 
 ### The password
 
@@ -280,7 +280,7 @@ Median  Latency      : 4.23 ms
 ```
 
 - **Total Queries** is every query in the time range (and the domains). It is the same whatever you choose under *Queries*.
-- **Unsuccessful Queries** got no answer: Pi-hole logged no reply time for them.
+- **Unsuccessful Queries** got no answer: Pi-hole logged no reply time for them. Those that failed because the internet was down are not counted at all (see [Internet outages](#internet-outages)).
 - **Duplicates** (shown only when there are some) were answered, just not timed: a device asked for the same name twice at the same moment (same name, type and device, within 0.25 s). Pi-hole sends one question upstream and answers both copies with the one reply, but logs a reply time only for the first. Windows Delivery Optimization and game launchers do this a lot, and you see more of them with a slower upstream. They count as **valid**, not as unsuccessful, and are not part of the latency numbers. In the dashboard they show next to *Unsuccessful* as *+ N duplicates*.
 - **Blocked** are queries Pi-hole blocked. **Ignored** are queries left out by your choices, e.g. the cache answers when *Queries = upstream*, or replies outside the cutoffs.
 - **Analyzed Queries** are the queries the latency numbers and tiers are based on. *Analyzed (upstream) + Analyzed (pihole) = Analyzed (all)*.
@@ -376,7 +376,7 @@ Hits, misses and prefetch come from Unbound's own counters (kept across restarts
 
 - **Stale Answers:** answers served from **expired** cache (`serve-expired`). The client gets them instantly and Unbound refreshes the record in the background. A high share is normal with `serve-expired: yes`: it is why Unbound looks so fast to Pi-hole. With `serve-expired-client-timeout: 0` these are part of the hits, so *hits minus stale* are the fresh hits. The **cache hit rate** chart draws them per run as a second series, **Stale**.
 - **SERVFAIL:** answers Unbound couldn't get: upstream down or timing out, or a DNSSEC failure. Amber from 1%, red from 5%. Next to it: NXDOMAIN (name doesn't exist) and REFUSED counts.
-- **Health:** *OK* in green, or what went wrong: queries **dropped** (request list full, overwritten, or waited too long) and **DNSSEC failed** (bogus answers). Amber when under 1% of answers, red from 1%. The grey hint shows the most queries waiting at once and how many answers were DNSSEC-signed. Hover (or tap, on a phone) for every counter, including unexpected replies (late replies, or spoofing attempts if the number keeps rising).
+- **Health:** *OK* in green, or what went wrong: queries **dropped** (request list full, overwritten, or waited too long) and **DNSSEC failed** (bogus answers). Grey while they stay under 0.1% of answers (normal background), amber from 0.1%, red from 1%. The grey hint shows the *peak* (most queries waiting at once) and how many answers were DNSSEC-*signed*. Hover (or tap, on a phone) for every counter, including unexpected replies (late replies, or spoofing attempts if the number keeps rising).
 
 SERVFAIL, NXDOMAIN, REFUSED and the DNSSEC counts need `extended-statistics: yes`; without it those lines are left out.
 
@@ -511,6 +511,20 @@ It finds your v4 folder (usually `~/phls`) and:
 
 ## 12. What the numbers mean
 
+### Internet outages
+
+*New in 5.4.* When the internet goes down, the queries Pi-hole can't answer from its cache fail. They are real failures for your devices, but they say nothing about Pi-hole or your upstream servers, so PHLS leaves them out of **every** number.
+
+- **How PHLS knows:** a small service, `phls-netcheck`, pings a few addresses every 15 seconds: Pi-hole's public upstream servers, Unbound's forwarders (or 3 root servers when Unbound resolves by itself), then 1.1.1.1 and 9.9.9.9. When **none** of them answers, the internet is down. The outage starts at the last check that got an answer and ends at the first one that gets an answer again. It writes to disk only when the state changes (a few lines a day).
+- **What is left out:** queries inside an outage that got no answer, got SERVFAIL, or were answered only after the internet was back. They are in no count, percentage or latency. Answers from Pi-hole's or Unbound's cache (stale answers included) and blocked queries still count: they were real, instant answers.
+- **Unbound and dnscrypt-proxy:** their counters have no timestamps, so for a run that overlaps an outage, the failures they counted then (SERVFAIL, dropped, timed out, DNSSEC failed) and their lookup times are left out; queries, hits and misses still count. Their per-run charts show a gap for that run.
+- **Where you see it:** nowhere on the page, unless you look. Hover over **Unsuccessful** for a line like *Not counted: 2 internet outages (130 min), 54 failed queries*. A text report shows a *Left out (outages)* line.
+- **Settings:** **⚙ Manage → PHLS → Internet check**: on / off, *Check every* (5 s to 5 min) and *Addresses* (empty = automatic, or up to 5 IPv4 addresses). Changes are saved at once. It is on by default. On the Pi: `sudo phls netcheck`.
+- **If pings are blocked** on your network, none of the addresses ever answers: the check pauses itself and says so, and nothing is left out.
+- Outages from before 5.4 can't be detected afterwards.
+
+### The numbers
+
 - **Average:** total time ÷ number of queries. Good for general health, but a few very slow queries pull it up.
 - **Median:** the middle query. Half of the queries were faster, half slower. Outliers don't move it, so it shows the typical experience.
 - **95th percentile (P95):** 95% of the queries were faster than this. It's the "bad moments" number: if the median is 1 ms but the P95 is 300 ms, about one query in twenty is slow.
@@ -531,6 +545,8 @@ All of them are exact values, not estimates.
 | `/var/www/phls/` | The dashboard, plus each profile's results (`dash_<name>.json`) and history (`dash_<name>.h.json`) |
 | `/var/lib/phls/cache/` | The daily cache (one small file per profile) |
 | `/var/lib/phls/reports/` | The last report of each report profile |
+| `/var/lib/phls/outages` | Internet outages found by the internet check (`S <start>` / `E <end>`, Unix time) |
+| `/var/lib/phls/totals/` | The Unbound / dnscrypt-proxy totals kept across restarts |
 | `/var/log/phls/` | Logs |
 | `/usr/local/bin/phls` | The `phls` command |
 

@@ -193,6 +193,22 @@ phls_pihole_days() {
     return 0
 }
 
+# Internet check (phls-netcheck): global settings in phls.conf, not per profile
+#   NETCHECK="true|false"  NETCHECK_EVERY="5..300" seconds  NETCHECK_TARGETS="" (automatic) or up to 5 IPv4 addresses
+PHLS_NC_DEFAULT_EVERY=15
+phls_valid_nc_every() { [[ "$1" =~ ^[0-9]{1,3}$ ]] && (( 10#$1 >= 5 && 10#$1 <= 300 )); }
+phls_valid_nc_targets() {
+    local t ip n=0 o
+    [ -z "$1" ] || [ "$1" = auto ] && return 0
+    IFS=',' read -ra t <<< "$1"
+    for ip in "${t[@]}"; do
+        [[ "$ip" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || return 1
+        for o in "${BASH_REMATCH[@]:1}"; do (( 10#$o <= 255 )) || return 1; done
+        n=$((n + 1))
+    done
+    [ "$n" -ge 1 ] && [ "$n" -le 5 ]
+}
+
 # Domains setting: empty, or up to 10 comma-separated items like  youtube  github.com  *.netflix.com  =youtube.com
 phls_valid_domains() {
     local v="$1" d n=0

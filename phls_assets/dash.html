@@ -322,6 +322,9 @@
         .mem-half .stat-label { font-size: 0.9em; }
         /* narrower screens: these two hints would wrap the row; their numbers are in the row's popup */
         @media (max-width: 1199px) { #u_rc_hint, #u_health_hint { display: none; } }
+        /* Health: the value can be longer than the usual 200 px; it gets its room and the hint gives way */
+        #u_health_row .stat-data-container { width: auto; min-width: 200px; margin-left: 10px; flex-shrink: 0; }
+        #u_health_row .stat-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .mem-half .mem-value { min-width: 0; font-size: 0.9em; white-space: nowrap; }
         .stat-hint { color: var(--text-muted); font-size: 0.8em; font-weight: 400; }
         .badge-sub { font-size: 0.8em; color: var(--text-muted); width: 85px; text-align: right; margin-left: 5px; font-weight: normal; }
@@ -1165,7 +1168,7 @@
 // =========================================================
 // 1. CONSTANTS & CONFIGURATION
 // =========================================================
-const currentDashVersion = "v3.3.0";
+const currentDashVersion = "v3.0.0";
 const CHART_LINE_THICKNESS = 2.0;
 
 // Shorthand Selectors
@@ -2123,12 +2126,13 @@ function renderUnboundHealth(u) {
     const dropped = num(h.dropped), bogus = num(d.bogus), issues = [];
     if (dropped) issues.push(`${formatK(dropped)} dropped`);
     if (bogus) issues.push(`${formatK(bogus)} DNSSEC failed`);
-    const worst = Math.max(Number(pct(dropped)), Number(pct(bogus))), el = $('u_health');
+    // share of all answers: under 0.1% is normal background (grey), amber from 0.1%, red from 1%
+    const worst = Math.max(dropped, bogus) * 100 / (total || 1), el = $('u_health');
     setTxt('u_health', issues.length ? issues.join(', ') : 'OK');
-    el.style.color = !issues.length ? 'var(--acc-green)' : (worst >= 1 ? 'var(--acc-red)' : 'var(--acc-yellow)');
+    el.style.color = !issues.length ? 'var(--acc-green)' : (worst >= 1 ? 'var(--acc-red)' : (worst >= 0.1 ? 'var(--acc-yellow)' : 'var(--text-muted)'));
     const hint = [];
-    if (h.rl_max !== null && h.rl_max !== undefined) hint.push(`peak ${h.rl_max} waiting`);
-    if (d.secure !== null && d.secure !== undefined) hint.push(`${formatK(d.secure)} DNSSEC-signed`);
+    if (h.rl_max !== null && h.rl_max !== undefined) hint.push(`peak ${h.rl_max}`);
+    if (d.secure !== null && d.secure !== undefined) hint.push(`${formatK(d.secure)} signed`);
     setTxt('u_health_hint', hint.join(' · '));
     setPop($('u_health_row'), (u.since ? `Since ${fmtSince(u.since)} (across Unbound restarts); the peak is the highest since then.` : 'Since Unbound started.') + '\n'
         + `Request list full: ${num(h.exceeded)} · overwritten: ${num(h.overwritten)}\n`
@@ -2862,7 +2866,9 @@ async function fetchData() {
         // duplicates: answered with the reply to an identical query sent at the same moment (valid, not timed)
         const dup = Number(s.duplicates || 0);
         setTxt('p_dup_hint', dup > 0 ? `+ ${formatK(dup)} duplicates` : '');
-        setPop(popTarget('p_invalid'), OV_POPS.p_invalid + (dup > 0 ? `\n\nDuplicates: ${dup}. The same domain, type and client asked twice at the same moment (e.g. Windows Delivery Optimization, game launchers): Pi-hole answered both with one upstream reply but logged no time for the second. Counted as valid, not timed.` : ''));
+        const og = s.outage || {}, oq = Number(og.queries || 0);
+        setPop(popTarget('p_invalid'), OV_POPS.p_invalid + (dup > 0 ? `\n\nDuplicates: ${dup}. The same domain, type and client asked twice at the same moment (e.g. Windows Delivery Optimization, game launchers): Pi-hole answered both with one upstream reply but logged no time for the second. Counted as valid, not timed.` : '')
+            + (oq > 0 ? `\n\nNot counted: ${og.count} internet outage${og.count == 1 ? '' : 's'} (${og.minutes} min), ${oq} failed queries. They are in no number on this page; cache answers during an outage still count.` : ''));
         setTxt('p_valid', s.total_valid);
         setTxt('p_blocked', s.blocked + " / " + s.ignored);
         setTxt('p_blocked_pct', calcPct(Number(s.blocked)+Number(s.ignored), s.total_queries));
@@ -3357,6 +3363,7 @@ function renderSystemTab() {
     h += `<div class="add-row" style="margin:8px 0"><button class="mini-btn" ${busy ? 'disabled' : ''} onclick="runAction('check-update', {})">Check for updates</button>` +
          (o.update_available ? `<button class="btn-save" ${busy ? 'disabled' : ''} onclick="updatePhls()">Update to ${escHtml(o.latest)}</button>` : '') + '</div>';
     h += '<div class="set-note">Updates download the latest release from GitHub, check its checksum and reinstall PHLS; settings and history are kept. To uninstall, run <b>sudo phls uninstall</b> on the Pi.</div>';
+    h += netcheckHtml(o.netcheck, busy);
     h += `<div class="set-group">Unbound / dnscrypt-proxy totals</div>
         <div class="set-note">Their own counters start again from zero when they restart or the machine reboots; PHLS keeps the totals on the cards across that.
         This starts those totals from zero now. Their cache, settings and the history charts are not touched.</div>
@@ -3374,6 +3381,34 @@ function renderSystemTab() {
         </div>
         <button class="btn-save" style="background: var(--acc-red)" ${busy ? 'disabled' : ''} onclick="resetEverything()">Reset…</button>`;
     $('tab-system').innerHTML = h;
+}
+// Internet check (phls-netcheck): its state and settings. Changes are saved at once (no Save button).
+function netcheckHtml(nc, busy) {
+    if (!nc) return '';
+    const now = Date.now() / 1000, hm = t => fmtSince(t).slice(11), ago = t => { const d = Math.max(0, Math.round(now - t)); return d < 120 ? d + ' s ago' : Math.round(d / 60) + ' min ago'; };
+    let st;
+    if (!nc.on || nc.state === 'off') st = 'Off: failed queries count, also while the internet is down.';
+    else if (nc.state === 'up') st = `<span style="color:var(--acc-green)">● Online</span> · last answer ${ago(nc.last_ok)}`;
+    else if (nc.state === 'down') st = `<span style="color:var(--acc-red)">● Internet down</span> since ${fmtSince(nc.since)}: failed queries are being left out`;
+    else if (nc.state === 'noicmp') st = `<span style="color:var(--acc-yellow)">● Paused</span>: none of the addresses ever answered a ping (blocked?), so nothing is left out`;
+    else st = 'Starting…';
+    let last = '';
+    if (nc.last_start) last = nc.last_end ? `<div class="sys-line">Last outage: ${fmtSince(nc.last_start)} – ${hm(nc.last_end)} (${Math.max(1, Math.round((nc.last_end - nc.last_start) / 60))} min)</div>` : '';
+    const opts = [5, 10, 15, 30, 60, 120, 300]; if (!opts.includes(nc.every)) opts.push(nc.every); opts.sort((a, b) => a - b);
+    const auto = (nc.targets || '').split(',').filter(Boolean).join(', ');
+    return `<div class="set-group">Internet check</div>
+        <div class="sys-line">${st}</div>${last}
+        <div class="set-note">Pings a few addresses every ${nc.every} s. When none of them answers, the internet is down: queries that fail then (no answer, SERVFAIL, or answered only after it came back) are left out of every stat. Answers from the cache still count. Changes are saved at once (Pi-hole password needed).</div>
+        <div class="add-row" style="margin:6px 0 10px; align-items:center; flex-wrap:wrap; gap:10px">
+          <label style="margin:0"><input type="checkbox" id="ncOn" ${nc.on ? 'checked' : ''} ${busy ? 'disabled' : ''} onchange="saveNetcheck()"> On</label>
+          <label style="margin:0">Check every <select id="ncEvery" ${busy ? 'disabled' : ''} onchange="saveNetcheck()">${opts.map(v => `<option value="${v}" ${v === nc.every ? 'selected' : ''}>${v} s</option>`).join('')}</select></label>
+          <label style="margin:0">Addresses <input id="ncTargets" size="30" ${busy ? 'disabled' : ''} value="${escHtml(nc.custom || '')}" placeholder="automatic${auto ? ': ' + escHtml(auto) : ''}" title="Empty = automatic (Pi-hole's / Unbound's upstream servers, then 1.1.1.1 and 9.9.9.9). Or up to 5 IPv4 addresses separated by commas." onchange="saveNetcheck()"></label>
+        </div>`;
+}
+function saveNetcheck() {
+    const t = $('ncTargets').value.replace(/\s+/g, '');
+    if (t && !/^(\d{1,3}\.){3}\d{1,3}(,(\d{1,3}\.){3}\d{1,3}){0,4}$/.test(t)) { setMsg('Addresses: up to 5 IPv4 addresses separated by commas, or empty for automatic.', 'err'); return; }
+    runAction('netcheck', { on: $('ncOn').checked ? 'on' : 'off', every: $('ncEvery').value, targets: t || 'auto' });
 }
 function clearProfile(p) {
     if (!confirm(`Clear the history graphs of "${p}"?\n\nThe charts start again from now. Pi-hole's own query data is not touched, so the 24h / 7d / 30d numbers still include older queries until they age out.`)) return;
